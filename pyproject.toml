@@ -1,0 +1,17 @@
+[project]
+name = "usp"
+version = "0.1.0"
+description = "Universal Spatial Protocol"
+readme = "README.md"
+authors = [
+    { name = "Wiktor Kabanow", email = "kabanowster@gmail.com" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+usp = "usp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.12.13,<0.13.0"]
+build-backend = "uv_build"
