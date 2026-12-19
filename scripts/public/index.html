@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>USP Canvas — Live Spatial Surface</title>
+    <style>
+        :root {
+            --bg: #0f1117;
+            --grid: rgba(255, 255, 255, 0.05);
+            --surface: #181b23;
+            --surface-elevated: #1f2430;
+            --border: #2e3444;
+            --text: #e6e9f0;
+            --text-muted: #9aa3b5;
+            --accent: #5b8cff;
+            --warning: #f5a623;
+            --critical: #ef5350;
+            --sticky-bg: #2a2618;
+            --sticky-border: #6e5d24;
+            --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+            --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        }
+
+        * { box-sizing: border-box; }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: var(--bg);
+            color: var(--text);
+            font-family: var(--font-sans);
+            user-select: none;
+        }
+
+        /* Infinite dot-grid viewport */
+        #viewport {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            cursor: grab;
+            background-image: radial-gradient(var(--grid) 1.5px, transparent 1.5px);
+            background-size: 24px 24px;
+        }
+
+        #viewport.panning { cursor: grabbing; }
+
+        #world {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform-origin: 0 0;
+            will-change: transform;
+        }
+
+        #edges-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            overflow: visible;
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        #nodes-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+        }
+
+        /* Base spatial node */
+        .usp-item {
+            position: absolute;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            transition: box-shadow 0.15s ease, border-color 0.15s ease;
+            user-select: text;
+        }
+
+        .usp-item:hover {
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+        }
+
+        /* Group / Frame styling */
+        .usp-item.kind-group {
+            background: rgba(24, 27, 35, 0.45);
+            border: 1.5px dashed #3d465c;
+            box-shadow: none;
+            backdrop-filter: blur(2px);
+        }
+
+        .usp-item.kind-group .node-header {
+            background: rgba(31, 36, 48, 0.85);
+            border-bottom: 1px dashed #3d465c;
+        }
+
+        .usp-item.kind-group { z-index: 1; }
+
+        /* Appearance Variants */
+        .usp-item.variant-sticky {
+            background: var(--sticky-bg);
+            border-color: var(--sticky-border);
+            border-radius: 4px;
+        }
+
+        .usp-item.variant-pill {
+            border-radius: 999px;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+        }
+
+        /* Appearance Tones */
+        .usp-item.tone-accent { border-color: var(--accent); }
+        .usp-item.tone-accent .node-header { border-bottom-color: rgba(91, 140, 255, 0.3); }
+
+        .usp-item.tone-warning { border-color: var(--warning); }
+        .usp-item.tone-warning .node-header { border-bottom-color: rgba(245, 166, 35, 0.3); }
+
+        .usp-item.tone-critical { border-color: var(--critical); }
+        .usp-item.tone-critical .node-header { border-bottom-color: rgba(239, 83, 80, 0.3); }
+
+        /* Emphasis */
+        .usp-item.emphasis-high { border-width: 2px; }
+        .usp-item.emphasis-low { opacity: 0.82; }
+
+        /* Node Header */
+        .node-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 8px 12px;
+            background: var(--surface-elevated);
+            border-bottom: 1px solid var(--border);
+            font-size: 13px;
+            font-weight: 600;
+            flex-shrink: 0;
+        }
+
+        .node-title {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .node-role {
+            font-size: 10px;
+            font-family: var(--font-mono);
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            padding: 2px 6px;
+            border-radius: 4px;
+            background: rgba(255, 255, 255, 0.07);
+            color: var(--text-muted);
+            flex-shrink: 0;
+        }
+
+        .tone-accent .node-role { color: var(--accent); background: rgba(91, 140, 255, 0.14); }
+        .tone-warning .node-role { color: var(--warning); background: rgba(245, 166, 35, 0.14); }
+        .tone-critical .node-role { color: var(--critical); background: rgba(239, 83, 80, 0.14); }
+
+        /* Node Body */
+        .node-body {
+            padding: 10px 12px;
+            font-size: 13px;
+            line-height: 1.45;
+            color: #d4d9e6;
+            overflow-y: auto;
+            flex: 1;
+            min-height: 0;
+        }
+
+        .node-body-html {
+            display: flex;
+            padding: 0;
+            overflow: hidden;
+        }
+
+        .node-plain-text { white-space: pre-wrap; }
+
+        .node-body h1, .node-body h2, .node-body h3 {
+            margin: 0 0 6px 0;
+            font-size: 14px;
+            color: #fff;
+        }
+
+        .node-body p { margin: 0 0 8px 0; }
+        .node-body p:last-child { margin-bottom: 0; }
+        .node-body ul, .node-body ol { margin: 0 0 8px 0; padding-left: 18px; }
+        .node-body code {
+            font-family: var(--font-mono);
+            font-size: 12px;
+            background: rgba(255, 255, 255, 0.08);
+            padding: 1px 4px;
+            border-radius: 4px;
+        }
+        .node-body pre {
+            margin: 6px 0;
+            padding: 8px;
+            border-radius: 6px;
+            background: #0d0f14;
+            overflow-x: auto;
+            font-family: var(--font-mono);
+            font-size: 11.5px;
+        }
+
+        .node-summary {
+            font-style: italic;
+            color: var(--text-muted);
+            font-size: 12px;
+        }
+
+        .node-iframe {
+            width: 100%;
+            height: 100%;
+            border: none;
+            background: #ffffff;
+            flex: 1;
+        }
+
+        .edge-path {
+            fill: none;
+            stroke: #7c88a1;
+            stroke-width: 2;
+            stroke-linecap: round;
+        }
+        .edge-path.tone-accent { stroke: var(--accent); }
+        .edge-path.tone-warning { stroke: var(--warning); }
+        .edge-path.tone-critical { stroke: var(--critical); }
+        .edge-label-bg {
+            fill: var(--surface);
+            stroke: var(--border);
+            stroke-width: 1;
+            rx: 4;
+        }
+        .edge-label-text {
+            fill: var(--text-muted);
+            font-size: 11px;
+            font-family: var(--font-mono);
+            text-anchor: middle;
+            dominant-baseline: central;
+        }
+
+        .node-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px;
+            padding: 6px 12px;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+            background: rgba(0, 0, 0, 0.15);
+        }
+
+        .node-tag {
+            font-size: 10px;
+            font-family: var(--font-mono);
+            color: var(--text-muted);
+            background: rgba(255, 255, 255, 0.05);
+            padding: 1px 6px;
+            border-radius: 4px;
+        }
+
+        /* HUD Bar */
+        #hud {
+            position: fixed;
+            top: 14px;
+            left: 14px;
+            right: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            pointer-events: none;
+            z-index: 1000;
+        }
+
+        .hud-pill {
+            pointer-events: auto;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            background: rgba(24, 27, 35, 0.9);
+            border: 1px solid var(--border);
+            backdrop-filter: blur(8px);
+            padding: 7px 12px;
+            border-radius: 8px;
+            font-size: 12px;
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #666;
+        }
+        .status-dot.connecting { background: var(--warning); }
+        .status-dot.live { background: #3ddc84; box-shadow: 0 0 8px #3ddc84; }
+        .status-dot.reconnecting { background: var(--critical); }
+
+        .mono { font-family: var(--font-mono); color: var(--text-muted); }
+
+        button {
+            background: var(--surface-elevated);
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+            cursor: pointer;
+            font-family: var(--font-sans);
+        }
+        button:hover { border-color: var(--accent); color: #fff; }
+        button.danger:hover { border-color: var(--critical); color: var(--critical); }
+
+        /* Empty state watermark */
+        #empty-hint {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+            color: var(--text-muted);
+            font-size: 14px;
+            opacity: 0.7;
+        }
+    </style>
+</head>
+<body>
+<div id="hud">
+    <div class="hud-pill">
+        <span id="status-dot" class="status-dot"></span>
+        <span id="status-text" title="Connecting to live canvas">Connecting</span>
+        <strong>USP Canvas</strong>
+        <span id="meta-info" class="mono">canvas: default · rev 0 · 0 nodes</span>
+    </div>
+    <div class="hud-pill">
+        <span id="zoom-label" class="mono">100%</span>
+        <button id="btn-fit" title="Fit all nodes in view">Fit</button>
+        <button id="btn-reset-zoom" title="Reset zoom to 100%">1:1</button>
+        <button id="btn-clear" class="danger" title="Clear canvas state">Clear</button>
+    </div>
+</div>
+
+<div id="empty-hint">Waiting for agent USP mutations on <code>/mutate</code>…</div>
+
+<div id="viewport">
+    <div id="world">
+        <svg id="edges-layer" width="1" height="1">
+            <defs>
+                <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
+                    <polygon points="0 0, 10 3.5, 0 7" fill="context-stroke" />
+                </marker>
+            </defs>
+            <g id="edges-group"></g>
+        </svg>
+        <div id="nodes-layer"></div>
+    </div>
+</div>
+
+<script>
+    const state = {
+        canvasId: "default",
+        revision: 0,
+        nodes: new Map(),
+        camera: { x: 0, y: 0, zoom: 1 },
+        hasAutoFitted: false,
+    };
+
+    const nodeElements = new Map();
+    const viewportEl = document.getElementById("viewport");
+    const worldEl = document.getElementById("world");
+    const nodesLayerEl = document.getElementById("nodes-layer");
+    const edgesGroupEl = document.getElementById("edges-group");
+    const statusDotEl = document.getElementById("status-dot");
+    const statusTextEl = document.getElementById("status-text");
+    const metaInfoEl = document.getElementById("meta-info");
+    const zoomLabelEl = document.getElementById("zoom-label");
+    const emptyHintEl = document.getElementById("empty-hint");
+    const hudEl = document.getElementById("hud");
+
+    // --- Camera & Pan/Zoom ---
+    function applyCamera() {
+        const { x, y, zoom } = state.camera;
+        worldEl.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
+        viewportEl.style.backgroundPosition = `${x}px ${y}px`;
+        viewportEl.style.backgroundSize = `${24 * zoom}px ${24 * zoom}px`;
+        zoomLabelEl.textContent = `${Math.round(zoom * 100)}%`;
+    }
+
+    let isPanning = false;
+    let panStart = { x: 0, y: 0 };
+
+    viewportEl.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        const groupBackground = e.target.closest?.(".usp-item.kind-group") === e.target;
+        if (e.target !== viewportEl && e.target !== worldEl && !groupBackground) return;
+        e.preventDefault();
+        isPanning = true;
+        panStart = { x: e.clientX - state.camera.x, y: e.clientY - state.camera.y };
+        viewportEl.classList.add("panning");
+    });
+    window.addEventListener("mousemove", (e) => {
+        if (!isPanning) return;
+        state.camera.x = e.clientX - panStart.x;
+        state.camera.y = e.clientY - panStart.y;
+        applyCamera();
+    });
+    window.addEventListener("mouseup", () => {
+        if (!isPanning) return;
+        isPanning = false;
+        viewportEl.classList.remove("panning");
+    });
+    viewportEl.addEventListener("wheel", (e) => {
+        const body = e.target.closest?.(".node-body");
+        if (body && body.scrollHeight > body.clientHeight) {
+            const canScroll = e.deltaY < 0
+                ? body.scrollTop > 0
+                : body.scrollTop + body.clientHeight < body.scrollHeight;
+            if (canScroll) return;
+        }
+
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? viewportEl.clientHeight : 1;
+        const deltaY = e.deltaY * unit;
+        if (!deltaY) return;
+        e.preventDefault();
+        const nextZoom = Math.min(3, Math.max(0.15, state.camera.zoom * Math.exp(-deltaY * 0.0015)));
+        const rect = viewportEl.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        state.camera.x = mx - ((mx - state.camera.x) / state.camera.zoom) * nextZoom;
+        state.camera.y = my - ((my - state.camera.y) / state.camera.zoom) * nextZoom;
+        state.camera.zoom = nextZoom;
+        applyCamera();
+    }, { passive: false });
+
+    function fitToScreen() {
+        const spatial = [...state.nodes.values()].filter((node) => node.kind !== "edge" && node.geometry);
+        if (spatial.length === 0) {
+            state.camera = { x: 0, y: 0, zoom: 1 };
+            applyCamera();
+            return;
+        }
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const node of spatial) {
+            const geom = node.geometry;
+            const x = Number.isFinite(Number(geom.x)) ? Number(geom.x) : 0;
+            const y = Number.isFinite(Number(geom.y)) ? Number(geom.y) : 0;
+            const w = Number.isFinite(Number(geom.w)) ? Math.max(0, Number(geom.w)) : 280;
+            const h = Number.isFinite(Number(geom.h)) ? Math.max(0, Number(geom.h)) : 150;
+            minX = Math.min(minX, x);
+            minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x + w);
+            maxY = Math.max(maxY, y + h);
+        }
+
+        const rect = viewportEl.getBoundingClientRect();
+        const hudRect = hudEl.getBoundingClientRect();
+        const pad = 48;
+        const leftInset = pad;
+        const topInset = Math.max(pad, hudRect.bottom - rect.top + 24);
+        const availableW = Math.max(1, rect.width - leftInset - pad);
+        const availableH = Math.max(1, rect.height - topInset - pad);
+        const contentW = Math.max(1, maxX - minX);
+        const contentH = Math.max(1, maxY - minY);
+        const zoom = Math.min(1.2, Math.max(0.2, Math.min(availableW / contentW, availableH / contentH)));
+        state.camera.zoom = zoom;
+        state.camera.x = leftInset + (availableW - contentW * zoom) / 2 - minX * zoom;
+        state.camera.y = topInset + (availableH - contentH * zoom) / 2 - minY * zoom;
+        applyCamera();
+    }
+
+    document.getElementById("btn-fit").addEventListener("click", fitToScreen);
+    document.getElementById("btn-reset-zoom").addEventListener("click", () => {
+        const oldZoom = state.camera.zoom;
+        const rect = viewportEl.getBoundingClientRect();
+        const centerX = rect.width / 2;
+        const centerY = rect.height / 2;
+        state.camera.x = centerX - (centerX - state.camera.x) / oldZoom;
+        state.camera.y = centerY - (centerY - state.camera.y) / oldZoom;
+        state.camera.zoom = 1;
+        applyCamera();
+    });
+    document.getElementById("btn-clear").addEventListener("click", async () => {
+        if (!window.confirm("Clear the canvas state?")) return;
+        try {
+            const response = await fetch("/clear", { method: "POST" });
+            if (!response.ok) throw new Error(`Clear request failed (${response.status})`);
+        } catch (error) {
+            console.error("Failed to clear USP canvas:", error);
+            window.alert("Could not clear the canvas. Please try again.");
+        }
+    });
+    // --- Lightweight Safe Markdown Renderer ---
+    function escapeHtml(str) {
+        return String(str)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+    function renderInlineMarkdown(text) {
+        const tokens = [];
+        const hold = (html) => {
+            const index = tokens.push(html) - 1;
+            return `\u0000${index}\u0000`;
+        };
+        let safeText = String(text)
+            .replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${escapeHtml(code)}</code>`))
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_, label, url) =>
+                hold(`<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`));
+
+        safeText = escapeHtml(safeText)
+            .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+            .replace(/__(.+?)__/g, "<strong>$1</strong>")
+            .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, "$1<em>$2</em>")
+            .replace(/(^|[^_])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
+        return safeText.replace(/\u0000(\d+)\u0000/g, (_, index) => tokens[Number(index)] || "");
+    }
+    function renderMarkdown(md) {
+        if (md === null || md === undefined || md === "") return "";
+        const lines = String(md).split(/\r?\n/);
+        let html = "";
+        let paragraph = [];
+        let listType = null;
+        let codeLines = null;
+
+        const flushParagraph = () => {
+            if (paragraph.length) {
+                html += `<p>${paragraph.map(renderInlineMarkdown).join("<br>")}</p>`;
+                paragraph = [];
+            }
+        };
+        const closeList = () => {
+            if (listType) {
+                html += `</${listType}>`;
+                listType = null;
+            }
+        };
+
+        for (const line of lines) {
+            const trimmed = line.trim();
+            if (codeLines) {
+                if (/^```/.test(trimmed)) {
+                    html += `<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
+                    codeLines = null;
+                } else {
+                    codeLines.push(line);
+                }
+                continue;
+            }
+            if (/^```/.test(trimmed)) {
+                flushParagraph();
+                closeList();
+                codeLines = [];
+                continue;
+            }
+
+            const heading = trimmed.match(/^(#{1,3})\s+(.+?)\s*#*$/);
+            if (heading) {
+                flushParagraph();
+                closeList();
+                const level = heading[1].length;
+                html += `<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`;
+                continue;
+            }
+
+            const unordered = trimmed.match(/^[-*+]\s+(.+)$/);
+            const ordered = trimmed.match(/^\d+[.)]\s+(.+)$/);
+            if (unordered || ordered) {
+                flushParagraph();
+                const nextListType = unordered ? "ul" : "ol";
+                if (listType !== nextListType) {
+                    closeList();
+                    html += `<${nextListType}>`;
+                    listType = nextListType;
+                }
+                html += `<li>${renderInlineMarkdown((unordered || ordered)[1])}</li>`;
+                continue;
+            }
+
+            if (!trimmed) {
+                flushParagraph();
+                closeList();
+            } else {
+                closeList();
+                paragraph.push(trimmed);
+            }
+        }
+
+        if (codeLines) html += `<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
+        flushParagraph();
+        closeList();
+        return html;
+    }
+    // --- DOM Rendering ---
+    function renderNodeElement(node) {
+        let el = nodeElements.get(node.id);
+        if (!el) {
+            el = document.createElement("div");
+            nodesLayerEl.appendChild(el);
+            nodeElements.set(node.id, el);
+        }
+        const kind = node.kind === "group" ? "group" : "node";
+        const app = node.appearance || {};
+        const sem = node.semantics || {};
+        const geom = node.geometry && typeof node.geometry === "object" ? node.geometry : {};
+        const content = node.content && typeof node.content === "object" ? node.content : {};
+        const variants = ["card", "sticky", "pill"];
+        const tones = ["neutral", "accent", "warning", "critical"];
+        const emphases = ["low", "medium", "high"];
+        const variant = variants.includes(app.variant) ? app.variant : "card";
+        const tone = tones.includes(app.tone) ? app.tone : "neutral";
+        const emphasis = emphases.includes(app.emphasis) ? app.emphasis : "medium";
+        el.className = [
+            "usp-item",
+            `kind-${kind}`,
+            `variant-${variant}`,
+            `tone-${tone}`,
+            `emphasis-${emphasis}`,
+        ].join(" ");
+        const numberOr = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+        const x = numberOr(geom.x, 80);
+        const y = numberOr(geom.y, 80);
+        const width = Math.max(0, numberOr(geom.w, 280));
+        const height = Math.max(0, numberOr(geom.h, 150));
+        const z = numberOr(geom.z, 0);
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        el.style.width = `${width}px`;
+        el.style.height = `${height}px`;
+        el.style.zIndex = kind === "group" ? "1" : String(100 + Math.max(-98, Math.min(10000, z)));
+
+        const displayValue = (value) => {
+            if (typeof value === "string") return value;
+            if (value === null || value === undefined) return "";
+            try {
+                return JSON.stringify(value);
+            } catch (_) {
+                return String(value);
+            }
+        };
+        const labelText = displayValue(sem.label ?? node.id);
+        const roleText = displayValue(sem.role);
+        const summaryText = displayValue(sem.summary);
+        const mime = content.mime === undefined || content.mime === null
+            ? "text/markdown"
+            : typeof content.mime === "string" ? content.mime.toLowerCase() : "";
+        const bodyText = displayValue(content.body);
+        const tags = Array.isArray(sem.tags) ? sem.tags.map(displayValue) : [];
+        const signature = JSON.stringify([kind, labelText, roleText, summaryText, mime, bodyText, tags]);
+
+        if (el._contentSignature !== signature) {
+            const label = escapeHtml(labelText);
+            const role = escapeHtml(roleText);
+            const roleBadge = role && role !== "item" ? `<span class="node-role">${role}</span>` : "";
+            let bodyMarkup = "";
+            let iframeSource = null;
+            if (mime === "text/html" && bodyText.trim()) {
+                bodyMarkup = '<div class="node-body node-body-html"><iframe class="node-iframe" sandbox="allow-scripts"></iframe></div>';
+                iframeSource = bodyText;
+            } else if (mime === "text/markdown" && bodyText) {
+                bodyMarkup = `<div class="node-body">${renderMarkdown(bodyText)}</div>`;
+            } else if (mime === "text/plain" && bodyText) {
+                bodyMarkup = `<div class="node-body node-plain-text">${escapeHtml(bodyText)}</div>`;
+            } else if (mime === "application/json" && bodyText) {
+                let jsonText = bodyText;
+                if (typeof content.body === "string") {
+                    try {
+                        jsonText = JSON.stringify(JSON.parse(content.body), null, 2);
+                    } catch (_) {
+                        jsonText = content.body;
+                    }
+                } else {
+                    try {
+                        jsonText = JSON.stringify(content.body, null, 2);
+                    } catch (_) {
+                        jsonText = bodyText;
+                    }
+                }
+                bodyMarkup = `<div class="node-body"><pre><code>${escapeHtml(jsonText)}</code></pre></div>`;
+            } else if (summaryText) {
+                bodyMarkup = `<div class="node-body"><p class="node-summary">${escapeHtml(summaryText)}</p></div>`;
+            }
+
+            const tagMarkup = tags.length
+                ? `<div class="node-tags">${tags.map((tag) => `<span class="node-tag">#${escapeHtml(tag)}</span>`).join("")}</div>`
+                : "";
+            el.innerHTML = `<div class="node-header"><span class="node-title">${label}</span>${roleBadge}</div>${bodyMarkup}${tagMarkup}`;
+            if (iframeSource !== null) el.querySelector("iframe").srcdoc = iframeSource;
+            el._contentSignature = signature;
+        }
+    }
+    function getAnchorPoint(fromGeom, toGeom) {
+        const toNumber = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+        const source = {
+            x: toNumber(fromGeom.x, 0),
+            y: toNumber(fromGeom.y, 0),
+            w: Math.max(0, toNumber(fromGeom.w, 280)),
+            h: Math.max(0, toNumber(fromGeom.h, 150)),
+        };
+        const target = {
+            x: toNumber(toGeom.x, 0),
+            y: toNumber(toGeom.y, 0),
+            w: Math.max(0, toNumber(toGeom.w, 280)),
+            h: Math.max(0, toNumber(toGeom.h, 150)),
+        };
+        const cx1 = source.x + source.w / 2;
+        const cy1 = source.y + source.h / 2;
+        const cx2 = target.x + target.w / 2;
+        const cy2 = target.y + target.h / 2;
+        let dx = cx2 - cx1;
+        let dy = cy2 - cy1;
+        if (dx === 0 && dy === 0) dx = 1;
+
+        const horizontalScale = dx === 0 ? Infinity : (source.w / 2) / Math.abs(dx);
+        const verticalScale = dy === 0 ? Infinity : (source.h / 2) / Math.abs(dy);
+        const scale = Math.min(horizontalScale, verticalScale);
+        const horizontalSide = horizontalScale <= verticalScale;
+        return {
+            x: cx1 + dx * scale,
+            y: cy1 + dy * scale,
+            nx: horizontalSide ? Math.sign(dx) : 0,
+            ny: horizontalSide ? 0 : Math.sign(dy),
+        };
+    }
+    function renderAllEdges() {
+        edgesGroupEl.innerHTML = "";
+        const svgNS = "http://www.w3.org/2000/svg";
+        for (const node of state.nodes.values()) {
+            if (node.kind !== "edge" || !node.endpoints) continue;
+            const src = state.nodes.get(node.endpoints.from);
+            const dst = state.nodes.get(node.endpoints.to);
+            if (!src || !dst || !src.geometry || !dst.geometry) continue;
+            const p1 = getAnchorPoint(src.geometry, dst.geometry);
+            const p2 = getAnchorPoint(dst.geometry, src.geometry);
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            const curveOffset = Math.min(90, Math.max(30, dist * 0.35));
+            const c1x = p1.x + p1.nx * curveOffset;
+            const c1y = p1.y + p1.ny * curveOffset;
+            const c2x = p2.x + p2.nx * curveOffset;
+            const c2y = p2.y + p2.ny * curveOffset;
+            const path = document.createElementNS(svgNS, "path");
+            path.setAttribute("d", `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`);
+            const tone = ["accent", "warning", "critical"].includes(node.appearance?.tone)
+                ? node.appearance.tone
+                : "neutral";
+            path.setAttribute("class", `edge-path tone-${tone}`);
+            if (node.endpoints.directed !== false) {
+                path.setAttribute("marker-end", "url(#arrowhead)");
+            }
+            edgesGroupEl.appendChild(path);
+            const labelText = node.semantics?.label;
+            if (labelText && labelText !== node.id) {
+                const midX = (p1.x + 3 * c1x + 3 * c2x + p2.x) / 8;
+                const midY = (p1.y + 3 * c1y + 3 * c2y + p2.y) / 8;
+                const text = String(labelText);
+                const labelWidth = Math.max(28, text.length * 7 + 14);
+                const labelGroup = document.createElementNS(svgNS, "g");
+                labelGroup.setAttribute("class", "edge-label");
+                const background = document.createElementNS(svgNS, "rect");
+                background.setAttribute("class", "edge-label-bg");
+                background.setAttribute("x", String(midX - labelWidth / 2));
+                background.setAttribute("y", String(midY - 10));
+                background.setAttribute("width", String(labelWidth));
+                background.setAttribute("height", "20");
+                const textEl = document.createElementNS(svgNS, "text");
+                textEl.setAttribute("class", "edge-label-text");
+                textEl.setAttribute("x", String(midX));
+                textEl.setAttribute("y", String(midY));
+                textEl.textContent = text;
+                labelGroup.appendChild(background);
+                labelGroup.appendChild(textEl);
+                edgesGroupEl.appendChild(labelGroup);
+            }
+        }
+    }
+    function updateHUD() {
+        const count = state.nodes.size;
+        metaInfoEl.textContent = `canvas: ${state.canvasId} · rev ${state.revision} · ${count} item${count === 1 ? "" : "s"}`;
+        emptyHintEl.style.display = count === 0 ? "flex" : "none";
+        if (count === 0) state.hasAutoFitted = false;
+    }
+
+    function isPlainObject(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+    function cloneValue(value) {
+        if (Array.isArray(value)) return value.map(cloneValue);
+        if (!isPlainObject(value)) return value;
+        const clone = {};
+        for (const [key, nested] of Object.entries(value)) {
+            if (key === "__proto__" || key === "prototype" || key === "constructor") continue;
+            clone[key] = cloneValue(nested);
+        }
+        return clone;
+    }
+    function deepMerge(target, patch) {
+        if (Array.isArray(patch)) return patch.map(cloneValue);
+        if (!isPlainObject(patch)) return patch;
+        const merged = {};
+        if (isPlainObject(target)) {
+            for (const [key, value] of Object.entries(target)) {
+                if (key === "__proto__" || key === "prototype" || key === "constructor") continue;
+                merged[key] = cloneValue(value);
+            }
+        }
+        for (const [key, value] of Object.entries(patch)) {
+            if (key === "__proto__" || key === "prototype" || key === "constructor") continue;
+            merged[key] = isPlainObject(value) && isPlainObject(merged[key])
+                ? deepMerge(merged[key], value)
+                : cloneValue(value);
+        }
+        return merged;
+    }
+
+    function applyEnvelope(envelope) {
+        if (!envelope || !Array.isArray(envelope.mutations)) return;
+        if (envelope.target?.canvas_id) {
+            state.canvasId = envelope.target.canvas_id;
+        }
+        if (typeof envelope.revision === "number") {
+            state.revision = envelope.revision;
+        }
+        if (envelope.source?.actor_id === "system:host") {
+            state.nodes.clear();
+            nodeElements.clear();
+            nodesLayerEl.innerHTML = "";
+            state.hasAutoFitted = false;
+        }
+        for (const mut of envelope.mutations) {
+            let node = mut?.node;
+            if (!node || node.id === null || node.id === undefined) continue;
+            if (mut.op === "remove") {
+                state.nodes.delete(node.id);
+                const el = nodeElements.get(node.id);
+                if (el) el.remove();
+                nodeElements.delete(node.id);
+            } else if (mut.op === "upsert" || mut.op === "patch") {
+                if (mut.op === "patch") node = deepMerge(state.nodes.get(node.id), node);
+                state.nodes.set(node.id, node);
+                if (node.kind === "edge") {
+                    const el = nodeElements.get(node.id);
+                    if (el) el.remove();
+                    nodeElements.delete(node.id);
+                } else {
+                    renderNodeElement(node);
+                }
+            }
+        }
+        renderAllEdges();
+        updateHUD();
+        const hasSpatialNodes = [...state.nodes.values()].some((node) => node.kind !== "edge" && node.geometry);
+        if (!state.hasAutoFitted && hasSpatialNodes) {
+            state.hasAutoFitted = true;
+            fitToScreen();
+        }
+    }
+
+    function setConnectionStatus(status) {
+        const labels = {
+            connecting: "Connecting",
+            live: "Live",
+            reconnecting: "Reconnecting",
+        };
+        const label = labels[status] || labels.connecting;
+        statusDotEl.className = `status-dot ${status}`;
+        statusDotEl.title = `${label} to live canvas`;
+        statusTextEl.textContent = label;
+        statusTextEl.title = `${label} to live canvas`;
+    }
+
+    // --- SSE Live Connection ---
+    function connectSSE() {
+        setConnectionStatus("connecting");
+        const es = new EventSource("/events");
+        es.onopen = () => {
+            setConnectionStatus("live");
+        };
+        es.onmessage = (event) => {
+            try {
+                const envelope = JSON.parse(event.data);
+                applyEnvelope(envelope);
+            } catch (err) {
+                console.error("Failed to parse USP envelope:", err);
+            }
+        };
+        es.onerror = () => {
+            setConnectionStatus("reconnecting");
+        };
+    }
+    applyCamera();
+    connectSSE();
+</script>
+</body>
+</html>
