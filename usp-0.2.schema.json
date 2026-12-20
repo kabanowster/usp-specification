@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org",
+  "$id": "https://usp.dev",
+  "title": "Universal Spatial Protocol (USP) v0.2 Envelope",
+  "description": "Renderer-agnostic core protocol for declarative state synchronization on shared spatial surfaces.",
+  "type": "object",
+  "required": [
+    "usp",
+    "target",
+    "source",
+    "mutations"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "usp": {
+      "type": "string",
+      "const": "0.2",
+      "description": "Core protocol version identifier."
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "layer_id"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "layer_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique identifier of the shared spatial surface."
+        },
+        "viewport_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional active lens/camera identifier scoping placement or reads."
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "actor_id"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "actor_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique identifier of the emitting actor (used for provenance and echo suppression)."
+        },
+        "actor_type": {
+          "type": "string",
+          "default": "agent",
+          "description": "Actor category (e.g., 'agent', 'human', 'system')."
+        },
+        "correlation_id": {
+          "type": "string",
+          "description": "Groups related mutations into an atomic history/undo transaction."
+        }
+      }
+    },
+    "base_revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional expected surface revision prior to applying mutations."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonically increasing surface revision stamped by the host on outbound envelopes."
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "description": "Optional list of profile URIs or identifiers supported by the emitting host/actor."
+    },
+    "mutations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/mutation"
+      }
+    }
+  },
+  "$defs": {
+    "mutation": {
+      "type": "object",
+      "required": [
+        "op",
+        "element"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "upsert",
+            "patch",
+            "remove"
+          ],
+          "description": "Declarative mutation verb: full/defaulted state (upsert), deep-merge delta (patch), or deletion (remove)."
+        },
+        "element": {
+          "$ref": "#/$defs/element"
+        }
+      },
+      "if": {
+        "properties": {
+          "op": {
+            "const": "remove"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "element": {
+            "type": "object",
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "cascade": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "element": {
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Deterministic element identifier unique within the target layer."
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Open profile-defined element type (e.g., 'diagram.card', 'graph.edge', 'scene.mesh', 'layer.stroke')."
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Optional parent element ID for hierarchical containment or grouping."
+        },
+        "spatial": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Profile-defined positioning, dimensions, transforms, or topological anchors."
+        },
+        "semantics": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Profile-defined machine-readable meaning, labels, roles, or metadata."
+        },
+        "style": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Profile-defined abstract visual or sensory presentation hints."
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Profile-defined content payload, MIME bindings, and mutable interactive state."
+        }
+      }
+    }
+  }
+}

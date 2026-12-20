@@ -1,164 +1,147 @@
-# Universal Spatial Protocol (USP) — Specification v0.1
+# Universal Spatial Protocol (USP) — Specification v0.2
 
 ## 1. Overview
 
-The Universal Spatial Protocol (USP) is a renderer-agnostic, declarative state-mutation protocol for shared spatial canvases. It enables AI agents, human users, and automated tools to collaboratively inspect, create, arrange, and interact with visual artifacts on a shared surface without coupling agent logic to any specific frontend framework, graphics engine, or transport layer.
+The Universal Spatial Protocol (USP) is a renderer-agnostic, declarative state-synchronization protocol for shared spatial layers. It defines a minimal structural envelope for AI agents, human users, and automated tools to collaboratively inspect, create, update, and remove spatial elements without coupling core protocol mechanics to any specific rendering engine, coordinate system, or domain vocabulary.
 
-### Design Goals
+### Architectural Separation (Two-Tier Design)
 
-1. Declarative Desired State: Actors express what should exist on the surface rather than imperative draw commands.
-2. Symmetric Transport: Reading state (snapshots/deltas) and writing state (mutations) use the exact same envelope structure.
-3. LLM Token Ergonomics: Sensible host defaults, deterministic actor-assigned IDs, and relative placement eliminate geometry math and boilerplate.
-4. Renderer Agnosticism: Abstract visual tokens and MIME-typed payloads allow the same USP stream to render in HTML/SVG, React Flow, tldraw, Excalidraw, or 3D engines.
+USP v0.2 strictly separates protocol mechanics from domain presentation:
+
+1. USP Core (This Specification): Defines the transport-agnostic envelope, provenance (source), revisioning, mutation verbs (`upsert`, `patch`, `remove`), and the four-facet element container (`spatial`, `semantics`, `style`, `data`).
+2. Domain Profiles (`profiles`): External, pluggable vocabularies (e.g., `usp.profile.diagram-2d`, `usp.profile.freeform`, `usp.profile.scene-3d`) that define concrete type strings and the internal keys of `spatial`, `semantics`, `style`, and `data`.
 
 ## 2. Core Concepts
 
-* Canvas (canvas_id): The persistent, shared spatial document acting as the single source of truth.
-* Viewport (viewport_id): An optional camera/lens scoping relative placement and read queries to a specific active region of a canvas.
-* Source (source): Envelope metadata identifying the actor (agent, human, or system) and correlation_id responsible for a mutation batch. Actors are not stored as scene nodes.
-* Node (node): The fundamental spatial entity. Nodes represent cards, groups/frames, edges, or interactive widgets.
+* Layer (`layer_id`): The persistent, shared spatial surface acting as the single source of truth for a scene.
+* Viewport (`viewport_id`): An optional camera or active lens scoping relative placement and read queries to a specific region of a layer.
+* Source (`source`): Envelope metadata identifying the emitting actor (`agent`, `human`, or `system`) and optional `correlation_id`. Actors are provenance metadata, not scene elements.
+* Element (`element`): Any addressable entity on a layer, identified by a deterministic id and composed of four open facet bags.
 
 ## 3. Protocol Envelope
 
-Every message—whether sent from an actor to mutate the canvas or broadcast from the canvas to synchronize actors—uses the USP Envelope:
+Every message—whether sent from an actor to mutate a layer or broadcast from a host to synchronize subscribers—uses the USP v0.2 Envelope:
 
 ```json
 {
-   "usp": "0.1",
-   "target": {
-      "canvas_id": "string",
-      "viewport_id": "string (optional)"
-   },
-   "source": {
-      "actor_id": "string",
-      "actor_type": "agent | human | system",
-      "correlation_id": "string (optional)"
-   },
-   "revision": 14,
-   "base_revision": 13,
-   "mutations": [
-      {
-         "op": "upsert | patch | remove",
-         "node": {
-            "...": "..."
-         }
+  "usp": "0.2",
+  "target": {
+    "layer_id": "workspace-alpha",
+    "viewport_id": "vp-main"
+  },
+  "source": {
+    "actor_id": "agent:planner",
+    "actor_type": "agent",
+    "correlation_id": "turn-04"
+  },
+  "base_revision": 12,
+  "revision": 13,
+  "profiles": [
+    "usp.profile.diagram-2d"
+  ],
+  "mutations": [
+    {
+      "op": "upsert",
+      "element": {
+        "id": "el-auth-service",
+        "type": "diagram.card",
+        "parent_id": "el-backend-group",
+        "spatial": {},
+        "semantics": {},
+        "style": {},
+        "data": {}
       }
-   ]
+    }
+  ]
 }
 ```
 
 ### Envelope Fields
 
-| Field                 | Required | Description                                                                    |
-|-----------------------|----------|--------------------------------------------------------------------------------|
-| usp                   | Yes      | Protocol version string ("0.1").                                               |
-| target.canvas_id      | Yes      | Unique identifier of the target canvas.                                        |
-| target.viewport_id    | No	       | Active viewport context for auto-placement and scoped reads.                   |
-| source.actor_id       | Yes      | Unique identifier of the emitting actor (used for echo suppression).           |
-| source.actor_type     | No       | 	One of "agent", "human", or "system". Defaults to "agent".                     |
-| source.correlation_id | No       | 	Groups multiple mutations into a single atomic undo/history step.              |
-| base_revision         | No       | Expected canvas revision prior to applying mutations (optimistic concurrency). |
-| revision              | Outbound | Monotonically increasing canvas revision assigned by the host after commit.    |
-| mutations             | Yes      | Ordered array of upsert, patch, or remove operations.                          |
+| Field                 | Require  | Description                                                                            |
+|-----------------------|----------|----------------------------------------------------------------------------------------|
+| usp                   | Yes      | Core protocol version string ("0.2").                                                  |
+| target.layer_id       | Yes      | 	Unique identifier of the target shared layer.                                          |
+| target.viewport_id    | No       | 	Optional active viewport scoping placement or read queries.                            |
+| source.actor_id       | Yes      | 	Unique identifier of the emitting actor (used for provenance and echo suppression).    |
+| source.actor_type     | No	       | Actor category (e.g., "agent", "human", "system"). Defaults to "agent".                |
+| source.correlation_id | No       | 	Groups related mutations into a single atomic undo/history transaction.                |
+| base_revision         | No       | 	Optional expected layer revision prior to applying mutations (optimistic concurrency). |
+| revision              | Outbound | 	Monotonically increasing layer revision stamped by the host on commit.                 |
+| profiles              | No	       | List of profile identifiers advertised by the host or required by the payload.         |
+| mutations             | Yes      | 	Ordered, non-empty array of upsert, patch, or remove operations.                       |
 
-## 4. Node Data Model
+## 4. Element Data Model
 
-A node separates spatial layout, machine semantics, abstract appearance, and payload/state into four orthogonal facets:
+USP enforces 3 structural fields and 4 open facet bags without imposing closed enumerations on their values (members of the below element's `spatial`/`semantics`/`style`/`data` are just examples):
 
 ```json
 {
-   "id": "node-auth-service",
-   "kind": "node",
-   "parent_id": "frame-backend",
-   "geometry": {
-      "x": 320,
-      "y": 160,
-      "w": 280,
-      "h": 160,
-      "z": 1,
-      "pinned": false,
-      "place": {
-         "relative_to": "node-api-gateway",
-         "direction": "right",
-         "gap": 48
-      }
-   },
-   "semantics": {
-      "label": "Auth Service",
-      "role": "service",
-      "summary": "Issues JWTs and validates OAuth2 sessions",
-      "tags": [
-         "security",
-         "core"
-      ]
-   },
-   "appearance": {
-      "variant": "card",
-      "tone": "accent",
-      "emphasis": "medium"
-   },
-   "content": {
-      "mime": "text/markdown",
-      "body": "### Auth Service\n- OAuth2 / OIDC\n- Redis session store",
-      "state": {}
-   }
+  "id": "el-auth-service",
+  "type": "diagram.card",
+  "parent_id": "el-backend-group",
+  "spatial": {
+    "x": 320,
+    "y": 160,
+    "w": 280,
+    "h": 160
+  },
+  "semantics": {
+    "label": "Auth Service",
+    "summary": "Handles OAuth2 token exchange"
+  },
+  "style": {
+    "tone": "accent"
+  },
+  "data": {
+    "mime": "text/markdown",
+    "body": "- Validates JWT\n- Rotates refresh keys",
+    "state": {}
+  }
 }
 ```
 
-### 4.1 Node Kinds (kind)
+### Element Fields
 
-* node (default): Standard spatial item or interactive widget.
-* group: Container/frame capable of holding child nodes (parent_id) and defining child auto-layout (layout: "free" | "row" | "column" | "grid").
-* edge: Connector between two nodes. Requires endpoints:
-
-```json
-"endpoints": {
-   "from": "node-api-gateway",
-   "to": "node-auth-service",
-   "directed": true
-}
-```
-
-### 4.2 Minimal Valid Node (Defaults)
-
-To minimize token overhead, hosts MUST apply defaults for omitted fields:
-
-* kind → "node"
-* geometry → Host places node automatically inside target.viewport_id without overlapping existing nodes.
-* appearance → { "variant": "card", "tone": "neutral", "emphasis": "medium" }
-* content.mime → "text/markdown"
+| Field     | 	Required | 	Role                                                                                                          |
+|-----------|----------|---------------------------------------------------------------------------------------------------------------|
+| id        | Yes      | 	Deterministic element identifier unique within target.layer_id.                                               |
+| type      | No       | 	Open profile-defined element type string (e.g., "diagram.card", "graph.edge", "canvas.stroke", "scene.mesh"). |
+| parent_id | No       | 	Optional id of a parent element for hierarchical containment (null detaches).                                 |
+| spatial   | No       | 	Open object for positioning, dimensions, transforms, relative placement, or topological endpoints.            |
+| semantics | No       | 	Open object for machine-readable meaning, labels, roles, summaries, and tags.                                 |
+| style     | No       | 	Open object for abstract visual or sensory presentation hints.                                                |
+| data      | No       | 	Open object for content payloads, MIME bindings, and mutable interactive state.                               |
 
 ## 5. Mutation Operations (op)
 
-1. upsert:
-   * Creates the node if id does not exist; otherwise replaces its desired state.
-   * Human Pin Protection: If an existing node has geometry.pinned == true (set when a human manually moves/resizes it), the host MUST preserve the human's coordinates during an agent upsert unless geometry.force == true.
-2. patch:
-   * Recursively deep-merges provided fields onto the existing node (id MUST exist). Ideal for moving coordinates, updating content.state, or toggling tags without resending content.body.
-3. remove:
-   * Deletes the node matching node.id.
-   * Referential Integrity: Hosts MUST automatically remove any edge referencing the deleted id and either detach child parent_id references or cascade-delete if "cascade": true is specified.
+1. **upsert:**
+    * Creates the element if id does not exist on the layer; otherwise replaces its desired state.
+2. **patch:**
+    * Recursively deep-merges provided facet keys onto an existing element (`id` MUST exist). Used for incremental coordinate updates, tag edits, or live data state synchronization without resending full payloads.
+3. **remove:**
+    * Deletes the element matching `element.id`.
+    * Referential Integrity: Hosts MUST prune dangling topological references (such as edges pointing to a deleted `id`) within the same atomic revision, and either detach child `parent_id` references or cascade-delete them.
 
 ## 6. Symmetric Synchronization & Inspection
 
-### 6.1 Outbound Sync (Canvas → Actor)
+### 6.1 Outbound Sync (Layer → Actor)
 
-* Initial Snapshot: Upon connecting or requesting state, the host emits a standard USP Envelope with source.actor_type = "system" containing upsert operations for the current scene.
-* Live Deltas: When any actor commits a mutation batch, the host broadcasts the committed USP Envelope (stamped with the new revision) to all other subscribed actors. Actors MUST ignore envelopes where source.actor_id matches their own ID.
+* Initial Snapshot: Upon subscribing or connecting to a `layer`, the host emits a standard USP v0.2 Envelope (`source.actor_type = "system"`) containing upsert operations for the current state, alongside the host's supported profiles.
+* Live Deltas: When any actor commits a mutation batch, the host broadcasts the committed USP Envelope (stamped with the new `revision`) to all other subscribed actors. Actors MUST ignore envelopes where `source.actor_id` matches their own ID.
 
 ### 6.2 Stateless Inspection (inspect)
 
-For turn-based or CLI agents that do not hold persistent connections, hosts expose an inspect read operation returning a standard USP Envelope filtered by detail level:
+For turn-based or CLI agents without persistent connections, hosts expose a read operation returning a standard USP v0.2 Envelope filtered by detail scope:
 
-* summary: Returns id, kind, parent_id, geometry (bounds), semantics (label, role, summary), and endpoints—omitting content.body to minimize context usage.
-* viewport: Returns full nodes intersecting target.viewport_id plus summary data for off-screen nodes.
-* full: Returns complete node payloads for the entire canvas or a requested list of ids.
+* **summary:** Returns structural fields (`id`, `type`, `parent_id`), `spatial`, and `semantics`, omitting heavy *data* payloads to conserve context tokens.
+* **viewport:** Returns full elements intersecting `target.viewport_id` plus summary representations for off-screen elements.
+* **full:** Returns complete elements for the entire layer or a requested subset of ids.
 
 ## 7. Host Conformance Rules
 
-Any compliant USP host renderer MUST guarantee:
+Any compliant USP v0.2 host MUST guarantee:
 
-1. Deterministic ID Resolution: Multiple mutations within the same envelope can reference newly created node IDs earlier in the same array (e.g., creating two nodes and an edge connecting them in one batch).
-2. Collision-Free Auto-Placement: Omitted coordinates or place directives (above, below, left, right, inside) resolve deterministically without overlapping existing siblings.
-3. Human Priority: Direct human manipulation sets geometry.pinned = true and emits a patch envelope with source.actor_type = "human".
-4. MIME Fallback: If a renderer does not support a node's content.mime (e.g., text/html or application/vnd.a2ui+json), it MUST gracefully fall back to rendering semantics.label and semantics.summary.
+1. Atomic In-Order Batching: Mutations within a single envelope execute sequentially in one revision transaction, allowing later operations in the same array to reference `element.ids` created earlier in the batch.
+2. Open-World Tolerance: Hosts MUST NOT reject unknown `type` values or unrecognized keys inside `spatial`, `semantics`, `style`, or `data`. Unknown types MUST fall back gracefully to rendering defaults.
+4. Input Coalescing: Hosts SHOULD debounce rapid bursts of human `patch` events (e.g., slider drags or continuous pointer moves) on the same (`element.id`, `path`) before stamping a `revision` and notifying subscribed agents.
