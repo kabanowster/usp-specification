@@ -25,9 +25,9 @@ SCALE_Y = 24.0
 class TUIState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.canvas_id = "default"
+        self.layer_id = "default"
         self.revision = 0
-        self.nodes: dict[str, dict] = {}
+        self.elements: dict[str, dict] = {}
         self.status = "connecting"
         self.dirty = True
         self.cam_x = 0
@@ -39,26 +39,27 @@ class TUIState:
 
         with self.lock:
             target = envelope.get("target") or {}
-            if target.get("canvas_id"):
-                self.canvas_id = str(target["canvas_id"])
+            if target.get("layer_id"):
+                self.layer_id = str(target["layer_id"])
             if isinstance(envelope.get("revision"), int):
                 self.revision = envelope["revision"]
 
             source = envelope.get("source") or {}
             if source.get("actor_id") == "system:host":
-                self.nodes.clear()
+                self.elements.clear()
 
             for mut in envelope["mutations"]:
-                node = mut.get("node")
-                if not isinstance(node, dict) or not node.get("id"):
+                el = mut.get("element")
+                if not isinstance(el, dict) or not el.get("id"):
                     continue
-                nid = str(node["id"])
+                eid = str(el["id"])
                 if mut.get("op") == "remove":
-                    self.nodes.pop(nid, None)
+                    self.elements.pop(eid, None)
                 elif mut.get("op") in ("upsert", "patch"):
-                    self.nodes[nid] = node
+                    self.elements[eid] = el
 
             self.dirty = True
+
 
 
 STATE = TUIState()
@@ -203,11 +204,11 @@ def draw_edge(win, src_rect: tuple[int, int, int, int], dst_rect: tuple[int, int
         safe_addstr(win, (y1 + y2) // 2, mid_x - len(label) // 2, f"[{label}]", attr)
 
 
-def format_node_lines(node: dict) -> list[str]:
-    sem = node.get("semantics") or {}
-    content = node.get("content") or {}
-    mime = content.get("mime", "text/markdown")
-    body = content.get("body", "")
+def format_element_lines(el: dict) -> list[str]:
+    sem = el.get("semantics") or {}
+    data = el.get("data") or {}
+    mime = data.get("mime", "text/markdown")
+    body = data.get("body", "")
 
     if mime == "text/html":
         summary = sem.get("summary") or "Interactive HTML Widget"
@@ -220,6 +221,7 @@ def format_node_lines(node: dict) -> list[str]:
         if cleaned:
             lines.append(cleaned)
     return lines
+
 
 
 def render_loop(stdscr) -> None:
@@ -236,10 +238,10 @@ def render_loop(stdscr) -> None:
     curses.init_pair(5, curses.COLOR_GREEN, -1)    # status connected
     curses.init_pair(6, curses.COLOR_MAGENTA, -1)  # edges / groups
 
-    def tone_attr(node: dict) -> int:
-        app = node.get("appearance") or {}
-        tone = app.get("tone", "neutral")
-        variant = app.get("variant", "card")
+    def tone_attr(el: dict) -> int:
+        style = el.get("style") or {}
+        tone = style.get("tone", "neutral")
+        variant = style.get("variant", "card")
         if tone == "accent":
             return curses.color_pair(2)
         if tone == "warning" or variant == "sticky":
@@ -247,6 +249,7 @@ def render_loop(stdscr) -> None:
         if tone == "critical":
             return curses.color_pair(4)
         return curses.color_pair(1)
+
 
     t = threading.Thread(target=sse_worker, daemon=True)
     t.start()
@@ -281,7 +284,7 @@ def render_loop(stdscr) -> None:
 
             # Top HUD bar
             status_color = curses.color_pair(5) if STATE.status == "connected" else curses.color_pair(3)
-            hud = f" ● USP TUI | canvas: {STATE.canvas_id} · rev {STATE.revision} · {len(STATE.nodes)} items "
+            hud = f" ● USP TUI | layer: {STATE.layer_id} · rev {STATE.revision} · {len(STATE.elements)} items "
             try:
                 stdscr.addstr(0, 0, hud[: max_x - 1], status_color | curses.A_BOLD)
             except curses.error:
@@ -292,27 +295,31 @@ def render_loop(stdscr) -> None:
             cards = []
             edges = []
 
-            for node in STATE.nodes.values():
-                kind = node.get("kind", "node")
-                if kind == "edge":
-                    edges.append(node)
+            for el in STATE.elements.values():
+                el_type = el.get("type", "canvas.card")
+                if el_type == "canvas.edge":
+                    edges.append(el)
+                elif el_type == "canvas.stroke":
+                    continue
                 else:
-                    cx, cy, cw, ch_box = to_cell_rect(node.get("geometry") or {}, is_group=(kind == "group"))
+                    cx, cy, cw, ch_box = to_cell_rect(
+                        el.get("spatial") or {}, is_group=(el_type == "canvas.group")
+                    )
                     rect = (cx + STATE.cam_x, cy + STATE.cam_y + 1, cw, ch_box)
-                    rects[node["id"]] = rect
-                if kind == "group":
-                    groups.append((node, rect))
-                else:
-                    cards.append((node, rect))
+                    rects[el["id"]] = rect
+                    if el_type == "canvas.group":
+                        groups.append((el, rect))
+                    else:
+                        cards.append((el, rect))
 
             # Layer 1: Groups
-            for node, (rx, ry, rw, rh) in groups:
-                label = (node.get("semantics") or {}).get("label") or node["id"]
+            for el, (rx, ry, rw, rh) in groups:
+                label = (el.get("semantics") or {}).get("label") or el["id"]
                 draw_box(stdscr, rx, ry, rw, rh, f"[{label}]", [], curses.color_pair(6), dashed=True)
 
             # Layer 2: Edges
             for edge in edges:
-                ep = edge.get("endpoints") or {}
+                ep = (edge.get("spatial") or {}).get("endpoints") or {}
                 src_r = rects.get(ep.get("from", ""))
                 dst_r = rects.get(ep.get("to", ""))
                 if src_r and dst_r:
@@ -321,23 +328,24 @@ def render_loop(stdscr) -> None:
                         lbl = ""
                     draw_edge(stdscr, src_r, dst_r, lbl, curses.color_pair(6))
 
-                # Layer 3: Cards / Nodes
-                for node, (rx, ry, rw, rh) in cards:
-                    sem = node.get("semantics") or {}
-                    label = sem.get("label") or node["id"]
-                    role = sem.get("role")
-                    title = f"{label} ({role})" if role and role != "item" else label
-                    lines = format_node_lines(node)
-                    draw_box(stdscr, rx, ry, rw, rh, title, lines, tone_attr(node), dashed=False)
-                # Bottom help bar
-                footer = " [Arrows/hjkl] Pan · [0] Reset Camera · [c] Clear Canvas · [q] Quit "
+            # Layer 3: Cards / Elements
+            for el, (rx, ry, rw, rh) in cards:
+                sem = el.get("semantics") or {}
+                label = sem.get("label") or el["id"]
+                role = sem.get("role")
+                title = f"{label} ({role})" if role and role != "item" else label
+                lines = format_element_lines(el)
+                draw_box(stdscr, rx, ry, rw, rh, title, lines, tone_attr(el), dashed=False)
 
-                try:
-                    stdscr.addstr(max_y - 1, 0, footer[: max_x - 1], curses.A_REVERSE)
-                except curses.error:
-                    pass
-                stdscr.refresh()
-                STATE.dirty = False
+            # Bottom help bar
+            footer = " [Arrows/hjkl] Pan · [0] Reset Camera · [c] Clear Canvas · [q] Quit "
+
+            try:
+                stdscr.addstr(max_y - 1, 0, footer[: max_x - 1], curses.A_REVERSE)
+            except curses.error:
+                pass
+            stdscr.refresh()
+            STATE.dirty = False
 
 def main() -> None:
     curses.wrapper(render_loop)

@@ -13,7 +13,9 @@ PORT = int(os.environ.get("USP_PORT", "7331"))
 STATE_FILE = Path(os.environ.get("USP_STATE_FILE", "/tmp/usp-scene.json"))
 PUBLIC_DIR = Path(__file__).resolve().parent / "public"
 
-DEFAULT_NODE_SIZE = {"w": 280, "h": 150}
+SUPPORTED_PROFILES = ["usp.profile.canvas-2d"]
+
+DEFAULT_CARD_SIZE = {"w": 280, "h": 150}
 DEFAULT_GROUP_SIZE = {"w": 640, "h": 420}
 DEFAULT_GAP = 48
 
@@ -38,17 +40,18 @@ class SceneStore:
 
     def _empty_state(self) -> dict:
         return {
-            "usp": "0.1",
-            "canvas_id": "default",
+            "usp": "0.2",
+            "layer_id": "default",
             "revision": 0,
-            "nodes": {},
+            "profiles": list(SUPPORTED_PROFILES),
+            "elements": {},
         }
 
     def _load_initial(self) -> dict:
         if self.state_file.exists():
             try:
                 data = json.loads(self.state_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and "nodes" in data:
+                if isinstance(data, dict) and data.get("usp") == "0.2" and "elements" in data:
                     return data
             except (json.JSONDecodeError, OSError):
                 pass
@@ -96,19 +99,20 @@ class SceneStore:
     def build_snapshot(self, detail: str = "full", ids: list[str] | None = None) -> dict:
         with self.lock:
             mutations = []
-            for node_id, node in self.state["nodes"].items():
-                if ids and node_id not in ids:
+            for el_id, el in self.state["elements"].items():
+                if ids and el_id not in ids:
                     continue
-                node_copy = copy.deepcopy(node)
-                if detail == "summary" and isinstance(node_copy.get("content"), dict):
-                    node_copy["content"].pop("body", None)
-                mutations.append({"op": "upsert", "node": node_copy})
+                el_copy = copy.deepcopy(el)
+                if detail == "summary" and isinstance(el_copy.get("data"), dict):
+                    el_copy["data"].pop("body", None)
+                mutations.append({"op": "upsert", "element": el_copy})
 
             return {
-                "usp": "0.1",
-                "target": {"canvas_id": self.state["canvas_id"]},
+                "usp": "0.2",
+                "target": {"layer_id": self.state["layer_id"]},
                 "source": {"actor_id": "system:host", "actor_type": "system"},
                 "revision": self.state["revision"],
+                "profiles": list(self.state.get("profiles", SUPPORTED_PROFILES)),
                 "mutations": mutations,
             }
 
@@ -126,6 +130,9 @@ class SceneStore:
         if not isinstance(envelope, dict):
             raise ValueError("Envelope must be a JSON object.")
 
+        if envelope.get("usp") not in (None, "0.2"):
+            raise ValueError(f"Unsupported USP version '{envelope.get('usp')}'. Expected '0.2'.")
+
         mutations = envelope.get("mutations")
         if not isinstance(mutations, list) or len(mutations) == 0:
             raise ValueError("Envelope must contain a non-empty 'mutations' list.")
@@ -136,8 +143,8 @@ class SceneStore:
         source.setdefault("actor_type", "agent")
 
         with self.lock:
-            if target.get("canvas_id"):
-                self.state["canvas_id"] = str(target["canvas_id"])
+            if target.get("layer_id"):
+                self.state["layer_id"] = str(target["layer_id"])
 
             committed_mutations = []
             touched_ids: list[str] = []
@@ -146,211 +153,199 @@ class SceneStore:
                 if not isinstance(mut, dict):
                     raise ValueError(f"Mutation at index {idx} must be an object.")
                 op = mut.get("op")
-                raw_node = mut.get("node")
-                if not isinstance(raw_node, dict) or not raw_node.get("id"):
-                    raise ValueError(f"Mutation at index {idx} requires 'node.id'.")
+                raw_el = mut.get("element")
+                if not isinstance(raw_el, dict) or not raw_el.get("id"):
+                    raise ValueError(f"Mutation at index {idx} requires 'element.id'.")
 
-                node_id = str(raw_node["id"])
+                el_id = str(raw_el["id"])
 
                 if op == "upsert":
-                    existing = self.state["nodes"].get(node_id)
-                    normalized = self._normalize_node(raw_node, existing)
-                    self.state["nodes"][node_id] = normalized
-                    touched_ids.append(node_id)
-                    committed_mutations.append({"op": "upsert", "node": copy.deepcopy(normalized)})
+                    existing = self.state["elements"].get(el_id)
+                    normalized = self._normalize_element(raw_el, existing)
+                    self.state["elements"][el_id] = normalized
+                    touched_ids.append(el_id)
+                    committed_mutations.append({"op": "upsert", "element": copy.deepcopy(normalized)})
 
                 elif op == "patch":
-                    existing = self.state["nodes"].get(node_id)
+                    existing = self.state["elements"].get(el_id)
                     if not existing:
-                        raise ValueError(f"Cannot patch non-existent node '{node_id}'.")
-                    merged = deep_merge(existing, raw_node)
-                    normalized = self._normalize_node(merged, existing)
-                    self.state["nodes"][node_id] = normalized
-                    touched_ids.append(node_id)
-                    committed_mutations.append({"op": "patch", "node": copy.deepcopy(normalized)})
+                        raise ValueError(f"Cannot patch non-existent element '{el_id}'.")
+                    merged = deep_merge(existing, raw_el)
+                    normalized = self._normalize_element(merged, existing)
+                    self.state["elements"][el_id] = normalized
+                    touched_ids.append(el_id)
+                    committed_mutations.append({"op": "patch", "element": copy.deepcopy(normalized)})
 
                 elif op == "remove":
-                    if node_id in self.state["nodes"]:
-                        del self.state["nodes"][node_id]
-                        committed_mutations.append({"op": "remove", "node": {"id": node_id}})
-                        # Referential integrity: remove any edges referencing deleted node
+                    if el_id in self.state["elements"]:
+                        del self.state["elements"][el_id]
+                        committed_mutations.append({"op": "remove", "element": {"id": el_id}})
+                        # Referential integrity: prune edges referencing deleted element
                         dangling = [
                             eid
-                            for eid, enode in self.state["nodes"].items()
-                            if enode.get("kind") == "edge"
+                            for eid, eel in self.state["elements"].items()
+                            if eel.get("type") == "canvas.edge"
                                and (
-                                       enode.get("endpoints", {}).get("from") == node_id
-                                       or enode.get("endpoints", {}).get("to") == node_id
+                                       eel.get("spatial", {}).get("endpoints", {}).get("from") == el_id
+                                       or eel.get("spatial", {}).get("endpoints", {}).get("to") == el_id
                                )
                         ]
                         for eid in dangling:
-                            del self.state["nodes"][eid]
-                            committed_mutations.append({"op": "remove", "node": {"id": eid}})
+                            del self.state["elements"][eid]
+                            committed_mutations.append({"op": "remove", "element": {"id": eid}})
                 else:
                     raise ValueError(f"Unsupported operation '{op}' at index {idx}.")
 
-            # Resolve placement & collisions for newly touched spatial nodes
             self._resolve_layout(touched_ids)
 
-            # Refresh committed upsert/patch payloads with resolved geometry
             for item in committed_mutations:
-                nid = item["node"]["id"]
-                if item["op"] in ("upsert", "patch") and nid in self.state["nodes"]:
-                    item["node"] = copy.deepcopy(self.state["nodes"][nid])
+                eid = item["element"]["id"]
+                if item["op"] in ("upsert", "patch") and eid in self.state["elements"]:
+                    item["element"] = copy.deepcopy(self.state["elements"][eid])
 
             self.state["revision"] += 1
             revision = self.state["revision"]
             self._persist()
 
             outbound = {
-                "usp": "0.1",
-                "target": {"canvas_id": self.state["canvas_id"]},
+                "usp": "0.2",
+                "target": {"layer_id": self.state["layer_id"]},
                 "source": source,
                 "revision": revision,
+                "profiles": list(self.state.get("profiles", SUPPORTED_PROFILES)),
                 "mutations": committed_mutations,
             }
             self._broadcast(outbound)
             return {"ok": True, "revision": revision, "applied": len(committed_mutations)}
 
-    def _normalize_node(self, raw: dict, existing: dict | None) -> dict:
-        kind = raw.get("kind") or (existing.get("kind") if existing else "node")
-        node: dict = {
+    def _normalize_element(self, raw: dict, existing: dict | None) -> dict:
+        el_type = raw.get("type") or (existing.get("type") if existing else "canvas.card")
+        el: dict = {
             "id": str(raw["id"]),
-            "kind": kind,
+            "type": str(el_type),
         }
-        if raw.get("parent_id") is not None:
-            node["parent_id"] = raw["parent_id"]
+
+        if "parent_id" in raw:
+            el["parent_id"] = raw["parent_id"]
         elif existing and "parent_id" in existing:
-            node["parent_id"] = existing["parent_id"]
+            el["parent_id"] = existing["parent_id"]
 
-        # Semantics
-        raw_sem = raw.get("semantics") or {}
-        node["semantics"] = {
-            "label": raw_sem.get("label") or raw.get("label") or node["id"],
-            "role": raw_sem.get("role", "item"),
-            "summary": raw_sem.get("summary", ""),
-            "tags": raw_sem.get("tags", []),
-        }
+        # Open facet bags (preserve all profile/custom keys)
+        sem = copy.deepcopy(raw.get("semantics") or {})
+        sem.setdefault("label", el["id"])
+        el["semantics"] = sem
 
-        # Appearance
-        raw_app = raw.get("appearance") or {}
-        node["appearance"] = {
-            "variant": raw_app.get("variant", "group" if kind == "group" else "card"),
-            "tone": raw_app.get("tone", "neutral"),
-            "emphasis": raw_app.get("emphasis", "medium"),
-        }
+        style = copy.deepcopy(raw.get("style") or {})
+        style.setdefault("variant", "group" if el_type == "canvas.group" else "card")
+        style.setdefault("tone", "neutral")
+        style.setdefault("emphasis", "medium")
+        el["style"] = style
 
-        # Content
-        raw_content = raw.get("content") or {}
-        node["content"] = {
-            "mime": raw_content.get("mime", "text/markdown"),
-            "body": raw_content.get("body", ""),
-            "state": raw_content.get("state", {}),
-        }
+        data = copy.deepcopy(raw.get("data") or {})
+        data.setdefault("mime", "text/markdown")
+        data.setdefault("body", "")
+        el["data"] = data
 
-        # Kind-specific fields
-        if kind == "edge":
-            endpoints = raw.get("endpoints") or {}
-            node["endpoints"] = {
-                "from": str(endpoints.get("from", "")),
-                "to": str(endpoints.get("to", "")),
-                "directed": bool(endpoints.get("directed", True)),
+        spatial = copy.deepcopy(raw.get("spatial") or {})
+        if el_type == "canvas.edge":
+            ep = spatial.get("endpoints") or {}
+            spatial["endpoints"] = {
+                "from": str(ep.get("from", "")),
+                "to": str(ep.get("to", "")),
+                "directed": bool(ep.get("directed", True)),
             }
-        else:
-            default_size = DEFAULT_GROUP_SIZE if kind == "group" else DEFAULT_NODE_SIZE
+        elif el_type != "canvas.stroke":
+            default_size = DEFAULT_GROUP_SIZE if el_type == "canvas.group" else DEFAULT_CARD_SIZE
+            spatial["w"] = int(spatial.get("w", default_size["w"]))
+            spatial["h"] = int(spatial.get("h", default_size["h"]))
+            spatial["z"] = int(spatial.get("z", 0 if el_type == "canvas.group" else 1))
 
-            raw_geom = raw.get("geometry") or {}
-            geom = {
-                "w": int(raw_geom.get("w", default_size["w"])),
-                "h": int(raw_geom.get("h", default_size["h"])),
-                "z": int(raw_geom.get("z", 0 if kind == "group" else 1)),
-            }
-            if "x" in raw_geom and "y" in raw_geom:
-                geom["x"] = int(raw_geom["x"])
-                geom["y"] = int(raw_geom["y"])
-                geom["_auto_placed"] = False
+            if "x" in spatial and "y" in spatial:
+                spatial["x"] = int(spatial["x"])
+                spatial["y"] = int(spatial["y"])
+                spatial["_auto_placed"] = False
             else:
-                geom["_auto_placed"] = True
-            if isinstance(raw_geom.get("place"), dict):
-                geom["place"] = copy.deepcopy(raw_geom["place"])
-            node["geometry"] = geom
+                spatial["_auto_placed"] = True
 
-        return node
+        el["spatial"] = spatial
+        return el
 
     def _resolve_layout(self, touched_ids: list[str]) -> None:
-        """Resolves relative placement hints and prevents overlapping unpinned nodes."""
-
-        spatial_nodes = [
-            n for n in self.state["nodes"].values()
-            if n.get("kind") != "edge" and isinstance(n.get("geometry"), dict)
+        """Resolves relative placement hints and prevents overlapping unpinned elements."""
+        spatial_els = [
+            e for e in self.state["elements"].values()
+            if e.get("type") not in ("canvas.edge", "canvas.stroke")
+               and isinstance(e.get("spatial"), dict)
         ]
+
         # Pass 1: Resolve explicit place directives and missing coordinates
-        for nid in touched_ids:
-            node = self.state["nodes"].get(nid)
-            if not node or node.get("kind") == "edge":
+        for eid in touched_ids:
+            el = self.state["elements"].get(eid)
+            if not el or el.get("type") in ("canvas.edge", "canvas.stroke"):
                 continue
-            geom = node.get("geometry")
-            if not isinstance(geom, dict):
+            sp = el.get("spatial")
+            if not isinstance(sp, dict):
                 continue
-            place = geom.get("place")
-            if isinstance(place, dict) and place.get("relative_to") in self.state["nodes"]:
-                anchor = self.state["nodes"][place["relative_to"]]
-                ag = anchor.get("geometry", {})
+            place = sp.get("place")
+
+            if isinstance(place, dict) and place.get("relative_to") in self.state["elements"]:
+                anchor = self.state["elements"][place["relative_to"]]
+                ag = anchor.get("spatial", {})
                 ax, ay = ag.get("x", 80), ag.get("y", 80)
-                aw, ah = ag.get("w", DEFAULT_NODE_SIZE["w"]), ag.get("h", DEFAULT_NODE_SIZE["h"])
+                aw, ah = ag.get("w", DEFAULT_CARD_SIZE["w"]), ag.get("h", DEFAULT_CARD_SIZE["h"])
                 gap = int(place.get("gap", DEFAULT_GAP))
                 direction = place.get("direction", "right")
+
                 if direction == "right":
-                    geom["x"], geom["y"] = ax + aw + gap, ay
+                    sp["x"], sp["y"] = ax + aw + gap, ay
                 elif direction == "left":
-                    geom["x"], geom["y"] = ax - geom["w"] - gap, ay
+                    sp["x"], sp["y"] = ax - sp["w"] - gap, ay
                 elif direction == "below":
-                    geom["x"], geom["y"] = ax, ay + ah + gap
+                    sp["x"], sp["y"] = ax, ay + ah + gap
                 elif direction == "above":
-                    geom["x"], geom["y"] = ax, ay - geom["h"] - gap
+                    sp["x"], sp["y"] = ax, ay - sp["h"] - gap
                 elif direction == "inside":
-                    geom["x"], geom["y"] = ax + 24, ay + 56
-                    geom["_auto_placed"] = True
-            elif geom.get("_auto_placed"):
-                # Auto-place into a clean grid slot if no coordinates were supplied
-                others = [n for n in spatial_nodes if n["id"] != nid and "x" in n["geometry"]]
+                    sp["x"], sp["y"] = ax + 24, ay + 56
+                sp["_auto_placed"] = True
+
+            elif sp.get("_auto_placed"):
+                others = [e for e in spatial_els if e["id"] != eid and "x" in e["spatial"]]
                 if not others:
-                    geom["x"], geom["y"] = 80, 80
+                    sp["x"], sp["y"] = 80, 80
                 else:
                     col_count = 3
                     idx = len(others)
                     col = idx % col_count
                     row = idx // col_count
-                    geom["x"] = 80 + col * (DEFAULT_NODE_SIZE["w"] + DEFAULT_GAP)
-                    geom["y"] = 80 + row * (DEFAULT_NODE_SIZE["h"] + DEFAULT_GAP)
+                    sp["x"] = 80 + col * (DEFAULT_CARD_SIZE["w"] + DEFAULT_GAP)
+                    sp["y"] = 80 + row * (DEFAULT_CARD_SIZE["h"] + DEFAULT_GAP)
 
-        # Pass 2: Lightweight collision nudging for auto-placed peer nodes (skip groups)
-        for nid in touched_ids:
-            node = self.state["nodes"].get(nid)
-            if not node or node.get("kind") in ("edge", "group"):
+        # Pass 2: Lightweight collision nudging for auto-placed peer cards (skip groups)
+        for eid in touched_ids:
+            el = self.state["elements"].get(eid)
+            if not el or el.get("type") in ("canvas.edge", "canvas.stroke", "canvas.group"):
                 continue
-            geom = node.get("geometry")
-            if not isinstance(geom, dict):
+            sp = el.get("spatial")
+            if not isinstance(sp, dict) or not sp.get("_auto_placed"):
                 continue
-            if not geom.get("_auto_placed"):
-                continue
+
             for _ in range(25):
                 collided = False
-                for other in spatial_nodes:
-                    if other["id"] == nid or other.get("kind") == "group":
+                for other in spatial_els:
+                    if other["id"] == eid or other.get("type") == "canvas.group":
                         continue
-                    og = other["geometry"]
+                    og = other["spatial"]
                     if "x" not in og or "y" not in og:
                         continue
-                    if self._rects_overlap(geom, og, pad=16):
-                        geom["y"] = og["y"] + og["h"] + DEFAULT_GAP
+                    if self._rects_overlap(sp, og, pad=16):
+                        sp["y"] = og["y"] + og["h"] + DEFAULT_GAP
                         collided = True
                         break
                 if not collided:
                     break
-        # Strip internal layout flag before emitting externally
-        for node in spatial_nodes:
-            node["geometry"].pop("_auto_placed", None)
+
+        for el in spatial_els:
+            el["spatial"].pop("_auto_placed", None)
 
     @staticmethod
     def _rects_overlap(a: dict, b: dict, pad: int = 0) -> bool:

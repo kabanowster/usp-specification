@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
     <title>USP Canvas — Live Spatial Surface</title>
     <style>
         :root {
@@ -22,7 +22,9 @@
             --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         }
 
-        * { box-sizing: border-box; }
+        * {
+            box-sizing: border-box;
+        }
 
         html, body {
             margin: 0;
@@ -46,7 +48,9 @@
             background-size: 24px 24px;
         }
 
-        #viewport.panning { cursor: grabbing; }
+        #viewport.panning {
+            cursor: grabbing;
+        }
 
         #world {
             position: absolute;
@@ -56,7 +60,7 @@
             will-change: transform;
         }
 
-        #edges-layer {
+        #edges-layer, #strokes-layer {
             position: absolute;
             top: 0;
             left: 0;
@@ -90,19 +94,18 @@
         }
 
         /* Group / Frame styling */
-        .usp-item.kind-group {
+        .usp-item.type-canvas-group {
             background: rgba(24, 27, 35, 0.45);
             border: 1.5px dashed #3d465c;
             box-shadow: none;
             backdrop-filter: blur(2px);
+            z-index: 1;
         }
 
-        .usp-item.kind-group .node-header {
+        .usp-item.type-canvas-group .node-header {
             background: rgba(31, 36, 48, 0.85);
             border-bottom: 1px dashed #3d465c;
         }
-
-        .usp-item.kind-group { z-index: 1; }
 
         /* Appearance Variants */
         .usp-item.variant-sticky {
@@ -118,19 +121,56 @@
             text-align: center;
         }
 
+        /* Chromeless / Raw variant (no card header, border, or shadow) */
+        .usp-item.variant-raw {
+            background: transparent;
+            border: none;
+            box-shadow: none;
+            border-radius: 0;
+        }
+
+        .usp-item.variant-raw .node-header,
+        .usp-item.variant-raw .node-tags {
+            display: none;
+        }
+
+        .usp-item.variant-raw .node-body {
+            padding: 0;
+        }
+
         /* Appearance Tones */
-        .usp-item.tone-accent { border-color: var(--accent); }
-        .usp-item.tone-accent .node-header { border-bottom-color: rgba(91, 140, 255, 0.3); }
+        .usp-item.tone-accent {
+            border-color: var(--accent);
+        }
 
-        .usp-item.tone-warning { border-color: var(--warning); }
-        .usp-item.tone-warning .node-header { border-bottom-color: rgba(245, 166, 35, 0.3); }
+        .usp-item.tone-accent .node-header {
+            border-bottom-color: rgba(91, 140, 255, 0.3);
+        }
 
-        .usp-item.tone-critical { border-color: var(--critical); }
-        .usp-item.tone-critical .node-header { border-bottom-color: rgba(239, 83, 80, 0.3); }
+        .usp-item.tone-warning {
+            border-color: var(--warning);
+        }
+
+        .usp-item.tone-warning .node-header {
+            border-bottom-color: rgba(245, 166, 35, 0.3);
+        }
+
+        .usp-item.tone-critical {
+            border-color: var(--critical);
+        }
+
+        .usp-item.tone-critical .node-header {
+            border-bottom-color: rgba(239, 83, 80, 0.3);
+        }
 
         /* Emphasis */
-        .usp-item.emphasis-high { border-width: 2px; }
-        .usp-item.emphasis-low { opacity: 0.82; }
+        .usp-item.emphasis-high {
+            border-width: 2px;
+        }
+
+        .usp-item.emphasis-low {
+            opacity: 0.82;
+        }
 
         /* Node Header */
         .node-header {
@@ -164,9 +204,20 @@
             flex-shrink: 0;
         }
 
-        .tone-accent .node-role { color: var(--accent); background: rgba(91, 140, 255, 0.14); }
-        .tone-warning .node-role { color: var(--warning); background: rgba(245, 166, 35, 0.14); }
-        .tone-critical .node-role { color: var(--critical); background: rgba(239, 83, 80, 0.14); }
+        .tone-accent .node-role {
+            color: var(--accent);
+            background: rgba(91, 140, 255, 0.14);
+        }
+
+        .tone-warning .node-role {
+            color: var(--warning);
+            background: rgba(245, 166, 35, 0.14);
+        }
+
+        .tone-critical .node-role {
+            color: var(--critical);
+            background: rgba(239, 83, 80, 0.14);
+        }
 
         /* Node Body */
         .node-body {
@@ -185,7 +236,9 @@
             overflow: hidden;
         }
 
-        .node-plain-text { white-space: pre-wrap; }
+        .node-plain-text {
+            white-space: pre-wrap;
+        }
 
         .node-body h1, .node-body h2, .node-body h3 {
             margin: 0 0 6px 0;
@@ -193,9 +246,19 @@
             color: #fff;
         }
 
-        .node-body p { margin: 0 0 8px 0; }
-        .node-body p:last-child { margin-bottom: 0; }
-        .node-body ul, .node-body ol { margin: 0 0 8px 0; padding-left: 18px; }
+        .node-body p {
+            margin: 0 0 8px 0;
+        }
+
+        .node-body p:last-child {
+            margin-bottom: 0;
+        }
+
+        .node-body ul, .node-body ol {
+            margin: 0 0 8px 0;
+            padding-left: 18px;
+        }
+
         .node-body code {
             font-family: var(--font-mono);
             font-size: 12px;
@@ -203,6 +266,7 @@
             padding: 1px 4px;
             border-radius: 4px;
         }
+
         .node-body pre {
             margin: 6px 0;
             padding: 8px;
@@ -233,15 +297,26 @@
             stroke-width: 2;
             stroke-linecap: round;
         }
-        .edge-path.tone-accent { stroke: var(--accent); }
-        .edge-path.tone-warning { stroke: var(--warning); }
-        .edge-path.tone-critical { stroke: var(--critical); }
+
+        .edge-path.tone-accent {
+            stroke: var(--accent);
+        }
+
+        .edge-path.tone-warning {
+            stroke: var(--warning);
+        }
+
+        .edge-path.tone-critical {
+            stroke: var(--critical);
+        }
+
         .edge-label-bg {
             fill: var(--surface);
             stroke: var(--border);
             stroke-width: 1;
             rx: 4;
         }
+
         .edge-label-text {
             fill: var(--text-muted);
             font-size: 11px;
@@ -301,11 +376,24 @@
             border-radius: 50%;
             background: #666;
         }
-        .status-dot.connecting { background: var(--warning); }
-        .status-dot.live { background: #3ddc84; box-shadow: 0 0 8px #3ddc84; }
-        .status-dot.reconnecting { background: var(--critical); }
 
-        .mono { font-family: var(--font-mono); color: var(--text-muted); }
+        .status-dot.connecting {
+            background: var(--warning);
+        }
+
+        .status-dot.live {
+            background: #3ddc84;
+            box-shadow: 0 0 8px #3ddc84;
+        }
+
+        .status-dot.reconnecting {
+            background: var(--critical);
+        }
+
+        .mono {
+            font-family: var(--font-mono);
+            color: var(--text-muted);
+        }
 
         button {
             background: var(--surface-elevated);
@@ -317,8 +405,16 @@
             cursor: pointer;
             font-family: var(--font-sans);
         }
-        button:hover { border-color: var(--accent); color: #fff; }
-        button.danger:hover { border-color: var(--critical); color: var(--critical); }
+
+        button:hover {
+            border-color: var(--accent);
+            color: #fff;
+        }
+
+        button.danger:hover {
+            border-color: var(--critical);
+            color: var(--critical);
+        }
 
         /* Empty state watermark */
         #empty-hint {
@@ -354,10 +450,11 @@
 
 <div id="viewport">
     <div id="world">
+        <svg id="strokes-layer" width="1" height="1"></svg>
         <svg id="edges-layer" width="1" height="1">
             <defs>
-                <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
-                    <polygon points="0 0, 10 3.5, 0 7" fill="context-stroke" />
+                <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+                    <polygon points="0 0, 10 3.5, 0 7" fill="#7c88a1"/>
                 </marker>
             </defs>
             <g id="edges-group"></g>
@@ -367,14 +464,16 @@
 </div>
 
 <script>
+    const SVG_NS = "http://www.w3.org/2000/svg";
     const state = {
-        canvasId: "default",
+        layerId: "default",
         revision: 0,
-        nodes: new Map(),
-        camera: { x: 0, y: 0, zoom: 1 },
+        elements: new Map(),
+        camera: {x: 0, y: 0, zoom: 1},
         hasAutoFitted: false,
     };
 
+    const strokesLayerEl = document.getElementById("strokes-layer");
     const nodeElements = new Map();
     const viewportEl = document.getElementById("viewport");
     const worldEl = document.getElementById("world");
@@ -389,7 +488,7 @@
 
     // --- Camera & Pan/Zoom ---
     function applyCamera() {
-        const { x, y, zoom } = state.camera;
+        const {x, y, zoom} = state.camera;
         worldEl.style.transform = `translate(${x}px, ${y}px) scale(${zoom})`;
         viewportEl.style.backgroundPosition = `${x}px ${y}px`;
         viewportEl.style.backgroundSize = `${24 * zoom}px ${24 * zoom}px`;
@@ -397,15 +496,15 @@
     }
 
     let isPanning = false;
-    let panStart = { x: 0, y: 0 };
+    let panStart = {x: 0, y: 0};
 
     viewportEl.addEventListener("mousedown", (e) => {
         if (e.button !== 0) return;
-        const groupBackground = e.target.closest?.(".usp-item.kind-group") === e.target;
+        const groupBackground = e.target.closest?.(".usp-item.type-canvas-group") === e.target;
         if (e.target !== viewportEl && e.target !== worldEl && !groupBackground) return;
         e.preventDefault();
         isPanning = true;
-        panStart = { x: e.clientX - state.camera.x, y: e.clientY - state.camera.y };
+        panStart = {x: e.clientX - state.camera.x, y: e.clientY - state.camera.y};
         viewportEl.classList.add("panning");
     });
     window.addEventListener("mousemove", (e) => {
@@ -440,44 +539,40 @@
         state.camera.y = my - ((my - state.camera.y) / state.camera.zoom) * nextZoom;
         state.camera.zoom = nextZoom;
         applyCamera();
-    }, { passive: false });
+    }, {passive: false});
 
     function fitToScreen() {
-        const spatial = [...state.nodes.values()].filter((node) => node.kind !== "edge" && node.geometry);
+        const spatial = [...state.elements.values()].filter(
+            (el) => el.type !== "canvas.edge" && el.type !== "canvas.stroke" && el.spatial
+        );
         if (spatial.length === 0) {
-            state.camera = { x: 0, y: 0, zoom: 1 };
+            state.camera = {x: 0, y: 0, zoom: 1};
             applyCamera();
             return;
         }
 
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const node of spatial) {
-            const geom = node.geometry;
-            const x = Number.isFinite(Number(geom.x)) ? Number(geom.x) : 0;
-            const y = Number.isFinite(Number(geom.y)) ? Number(geom.y) : 0;
-            const w = Number.isFinite(Number(geom.w)) ? Math.max(0, Number(geom.w)) : 280;
-            const h = Number.isFinite(Number(geom.h)) ? Math.max(0, Number(geom.h)) : 150;
+        for (const el of spatial) {
+            const {x = 0, y = 0, w = 280, h = 150} = el.spatial;
             minX = Math.min(minX, x);
             minY = Math.min(minY, y);
             maxX = Math.max(maxX, x + w);
             maxY = Math.max(maxY, y + h);
         }
 
-        const rect = viewportEl.getBoundingClientRect();
-        const hudRect = hudEl.getBoundingClientRect();
-        const pad = 48;
-        const leftInset = pad;
-        const topInset = Math.max(pad, hudRect.bottom - rect.top + 24);
-        const availableW = Math.max(1, rect.width - leftInset - pad);
-        const availableH = Math.max(1, rect.height - topInset - pad);
-        const contentW = Math.max(1, maxX - minX);
-        const contentH = Math.max(1, maxY - minY);
-        const zoom = Math.min(1.2, Math.max(0.2, Math.min(availableW / contentW, availableH / contentH)));
+        const pad = 80;
+        const contentW = Math.max(100, maxX - minX);
+        const contentH = Math.max(100, maxY - minY);
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+
+        const zoom = Math.min(1.2, Math.max(0.2, Math.min((vw - pad * 2) / contentW, (vh - pad * 2) / contentH)));
         state.camera.zoom = zoom;
-        state.camera.x = leftInset + (availableW - contentW * zoom) / 2 - minX * zoom;
-        state.camera.y = topInset + (availableH - contentH * zoom) / 2 - minY * zoom;
+        state.camera.x = (vw - contentW * zoom) / 2 - minX * zoom;
+        state.camera.y = (vh - contentH * zoom) / 2 - minY * zoom + 20;
         applyCamera();
     }
+
 
     document.getElementById("btn-fit").addEventListener("click", fitToScreen);
     document.getElementById("btn-reset-zoom").addEventListener("click", () => {
@@ -493,13 +588,14 @@
     document.getElementById("btn-clear").addEventListener("click", async () => {
         if (!window.confirm("Clear the canvas state?")) return;
         try {
-            const response = await fetch("/clear", { method: "POST" });
+            const response = await fetch("/clear", {method: "POST"});
             if (!response.ok) throw new Error(`Clear request failed (${response.status})`);
         } catch (error) {
             console.error("Failed to clear USP canvas:", error);
             window.alert("Could not clear the canvas. Please try again.");
         }
     });
+
     // --- Lightweight Safe Markdown Renderer ---
     function escapeHtml(str) {
         return String(str)
@@ -509,6 +605,7 @@
             .replace(/"/g, "&quot;")
             .replace(/'/g, "&#39;");
     }
+
     function renderInlineMarkdown(text) {
         const tokens = [];
         const hold = (html) => {
@@ -527,6 +624,7 @@
             .replace(/(^|[^_])_([^_\n]+)_(?!_)/g, "$1<em>$2</em>");
         return safeText.replace(/\u0000(\d+)\u0000/g, (_, index) => tokens[Number(index)] || "");
     }
+
     function renderMarkdown(md) {
         if (md === null || md === undefined || md === "") return "";
         const lines = String(md).split(/\r?\n/);
@@ -603,117 +701,21 @@
         closeList();
         return html;
     }
+
     // --- DOM Rendering ---
-    function renderNodeElement(node) {
-        let el = nodeElements.get(node.id);
-        if (!el) {
-            el = document.createElement("div");
-            nodesLayerEl.appendChild(el);
-            nodeElements.set(node.id, el);
-        }
-        const kind = node.kind === "group" ? "group" : "node";
-        const app = node.appearance || {};
-        const sem = node.semantics || {};
-        const geom = node.geometry && typeof node.geometry === "object" ? node.geometry : {};
-        const content = node.content && typeof node.content === "object" ? node.content : {};
-        const variants = ["card", "sticky", "pill"];
-        const tones = ["neutral", "accent", "warning", "critical"];
-        const emphases = ["low", "medium", "high"];
-        const variant = variants.includes(app.variant) ? app.variant : "card";
-        const tone = tones.includes(app.tone) ? app.tone : "neutral";
-        const emphasis = emphases.includes(app.emphasis) ? app.emphasis : "medium";
-        el.className = [
-            "usp-item",
-            `kind-${kind}`,
-            `variant-${variant}`,
-            `tone-${tone}`,
-            `emphasis-${emphasis}`,
-        ].join(" ");
-        const numberOr = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
-        const x = numberOr(geom.x, 80);
-        const y = numberOr(geom.y, 80);
-        const width = Math.max(0, numberOr(geom.w, 280));
-        const height = Math.max(0, numberOr(geom.h, 150));
-        const z = numberOr(geom.z, 0);
-        el.style.left = `${x}px`;
-        el.style.top = `${y}px`;
-        el.style.width = `${width}px`;
-        el.style.height = `${height}px`;
-        el.style.zIndex = kind === "group" ? "1" : String(100 + Math.max(-98, Math.min(10000, z)));
-
-        const displayValue = (value) => {
-            if (typeof value === "string") return value;
-            if (value === null || value === undefined) return "";
-            try {
-                return JSON.stringify(value);
-            } catch (_) {
-                return String(value);
-            }
-        };
-        const labelText = displayValue(sem.label ?? node.id);
-        const roleText = displayValue(sem.role);
-        const summaryText = displayValue(sem.summary);
-        const mime = content.mime === undefined || content.mime === null
-            ? "text/markdown"
-            : typeof content.mime === "string" ? content.mime.toLowerCase() : "";
-        const bodyText = displayValue(content.body);
-        const tags = Array.isArray(sem.tags) ? sem.tags.map(displayValue) : [];
-        const signature = JSON.stringify([kind, labelText, roleText, summaryText, mime, bodyText, tags]);
-
-        if (el._contentSignature !== signature) {
-            const label = escapeHtml(labelText);
-            const role = escapeHtml(roleText);
-            const roleBadge = role && role !== "item" ? `<span class="node-role">${role}</span>` : "";
-            let bodyMarkup = "";
-            let iframeSource = null;
-            if (mime === "text/html" && bodyText.trim()) {
-                bodyMarkup = '<div class="node-body node-body-html"><iframe class="node-iframe" sandbox="allow-scripts"></iframe></div>';
-                iframeSource = bodyText;
-            } else if (mime === "text/markdown" && bodyText) {
-                bodyMarkup = `<div class="node-body">${renderMarkdown(bodyText)}</div>`;
-            } else if (mime === "text/plain" && bodyText) {
-                bodyMarkup = `<div class="node-body node-plain-text">${escapeHtml(bodyText)}</div>`;
-            } else if (mime === "application/json" && bodyText) {
-                let jsonText = bodyText;
-                if (typeof content.body === "string") {
-                    try {
-                        jsonText = JSON.stringify(JSON.parse(content.body), null, 2);
-                    } catch (_) {
-                        jsonText = content.body;
-                    }
-                } else {
-                    try {
-                        jsonText = JSON.stringify(content.body, null, 2);
-                    } catch (_) {
-                        jsonText = bodyText;
-                    }
-                }
-                bodyMarkup = `<div class="node-body"><pre><code>${escapeHtml(jsonText)}</code></pre></div>`;
-            } else if (summaryText) {
-                bodyMarkup = `<div class="node-body"><p class="node-summary">${escapeHtml(summaryText)}</p></div>`;
-            }
-
-            const tagMarkup = tags.length
-                ? `<div class="node-tags">${tags.map((tag) => `<span class="node-tag">#${escapeHtml(tag)}</span>`).join("")}</div>`
-                : "";
-            el.innerHTML = `<div class="node-header"><span class="node-title">${label}</span>${roleBadge}</div>${bodyMarkup}${tagMarkup}`;
-            if (iframeSource !== null) el.querySelector("iframe").srcdoc = iframeSource;
-            el._contentSignature = signature;
-        }
-    }
-    function getAnchorPoint(fromGeom, toGeom) {
+    function getAnchorPoint(fromSpatial, toSpatial) {
         const toNumber = (value, fallback) => Number.isFinite(Number(value)) ? Number(value) : fallback;
         const source = {
-            x: toNumber(fromGeom.x, 0),
-            y: toNumber(fromGeom.y, 0),
-            w: Math.max(0, toNumber(fromGeom.w, 280)),
-            h: Math.max(0, toNumber(fromGeom.h, 150)),
+            x: toNumber(fromSpatial.x, 0),
+            y: toNumber(fromSpatial.y, 0),
+            w: Math.max(0, toNumber(fromSpatial.w, 280)),
+            h: Math.max(0, toNumber(fromSpatial.h, 150)),
         };
         const target = {
-            x: toNumber(toGeom.x, 0),
-            y: toNumber(toGeom.y, 0),
-            w: Math.max(0, toNumber(toGeom.w, 280)),
-            h: Math.max(0, toNumber(toGeom.h, 150)),
+            x: toNumber(toSpatial.x, 0),
+            y: toNumber(toSpatial.y, 0),
+            w: Math.max(0, toNumber(toSpatial.w, 280)),
+            h: Math.max(0, toNumber(toSpatial.h, 150)),
         };
         const cx1 = source.x + source.w / 2;
         const cy1 = source.y + source.h / 2;
@@ -734,67 +736,210 @@
             ny: horizontalSide ? 0 : Math.sign(dy),
         };
     }
+
+    function renderElementDOM(elData) {
+        let domEl = document.getElementById(`usp-el-${elData.id}`);
+        if (!domEl) {
+            domEl = document.createElement("div");
+            domEl.id = `usp-el-${elData.id}`;
+            nodesLayerEl.appendChild(domEl);
+        }
+
+        const elType = elData.type || "canvas.card";
+        const safeTypeClass = `type-${elType.replace(/[^a-z0-9-]/gi, "-")}`;
+        const style = elData.style || {};
+        const sem = elData.semantics || {};
+        const sp = elData.spatial || {x: 80, y: 80, w: 280, h: 150, z: 1};
+        const data = elData.data || {};
+
+        domEl.className = [
+            "usp-item",
+            safeTypeClass,
+            `variant-${style.variant || "card"}`,
+            `tone-${style.tone || "neutral"}`,
+            `emphasis-${style.emphasis || "medium"}`,
+        ].join(" ");
+
+        domEl.style.left = `${sp.x ?? 80}px`;
+        domEl.style.top = `${sp.y ?? 80}px`;
+        domEl.style.width = `${sp.w ?? 280}px`;
+        domEl.style.height = `${sp.h ?? 150}px`;
+        domEl.style.zIndex = String(sp.z ?? (elType === "canvas.group" ? 0 : 10));
+
+        const label = escapeHtml(sem.label || elData.id);
+        const role = escapeHtml(sem.role || "");
+        const roleBadge = role && role !== "item" ? `<span class="node-role">${role}</span>` : "";
+
+        const mime = data.mime || "text/markdown";
+        const body = data.body || "";
+
+        if (mime === "text/html") {
+            domEl.innerHTML = `
+          <div class="node-header">
+            <span class="node-title">${label}</span>
+            ${roleBadge}
+          </div>
+          <iframe class="node-iframe" sandbox="allow-scripts" srcdoc="${escapeHtml(body)}"></iframe>
+        `;
+        } else if (mime === "image/svg+xml" && typeof body === "string" && body.trim().startsWith("<svg")) {
+            domEl.innerHTML = `
+          <div class="node-header"><span class="node-title">${label}</span>${roleBadge}</div>
+          <div class="node-body">${body}</div>
+        `;
+        } else {
+            let renderedBody = "";
+            if (body) {
+                if (mime === "application/json") {
+                    renderedBody = `<pre><code>${escapeHtml(typeof body === "string" ? body : JSON.stringify(body, null, 2))}</code></pre>`;
+                } else if (mime === "text/plain") {
+                    renderedBody = `<p style="white-space:pre-wrap">${escapeHtml(body)}</p>`;
+                } else {
+                    renderedBody = renderMarkdown(body);
+                }
+            } else if (sem.summary) {
+                renderedBody = `<p class="node-summary">${escapeHtml(sem.summary)}</p>`;
+            }
+
+            const tags = Array.isArray(sem.tags) && sem.tags.length > 0
+                ? `<div class="node-tags">${sem.tags.map((t) => `<span class="node-tag">#${escapeHtml(t)}</span>`).join("")}</div>`
+                : "";
+
+            domEl.innerHTML = `
+          <div class="node-header">
+            <span class="node-title">${label}</span>
+            ${roleBadge}
+          </div>
+          ${renderedBody ? `<div class="node-body">${renderedBody}</div>` : ""}
+          ${tags}
+        `;
+        }
+    }
+
+    function renderAllStrokes() {
+        strokesLayerEl.innerHTML = "";
+        const toneColors = {
+            accent: "#5b8cff",
+            warning: "#f5a623",
+            critical: "#ef5350",
+            neutral: "#9aa3b5",
+        };
+
+        for (const el of state.elements.values()) {
+            if (el.type !== "canvas.stroke" || !Array.isArray(el.spatial?.points)) continue;
+            const pts = el.spatial.points;
+            if (pts.length < 2) continue;
+
+            const polyline = document.createElementNS(SVG_NS, "polyline");
+            polyline.setAttribute("points", pts.map(([x, y]) => `${x},${y}`).join(" "));
+            polyline.setAttribute("fill", "none");
+            polyline.setAttribute("stroke", toneColors[el.style?.tone] || toneColors.neutral);
+            polyline.setAttribute("stroke-width", el.style?.emphasis === "high" ? "4" : "2.5");
+            polyline.setAttribute("stroke-linecap", "round");
+            polyline.setAttribute("stroke-linejoin", "round");
+            strokesLayerEl.appendChild(polyline);
+        }
+    }
+
     function renderAllEdges() {
         edgesGroupEl.innerHTML = "";
-        const svgNS = "http://www.w3.org/2000/svg";
-        for (const node of state.nodes.values()) {
-            if (node.kind !== "edge" || !node.endpoints) continue;
-            const src = state.nodes.get(node.endpoints.from);
-            const dst = state.nodes.get(node.endpoints.to);
-            if (!src || !dst || !src.geometry || !dst.geometry) continue;
-            const p1 = getAnchorPoint(src.geometry, dst.geometry);
-            const p2 = getAnchorPoint(dst.geometry, src.geometry);
+
+        for (const el of state.elements.values()) {
+            const ep = el.spatial?.endpoints;
+            if (el.type !== "canvas.edge" || !ep) continue;
+            const src = state.elements.get(ep.from);
+            const dst = state.elements.get(ep.to);
+            if (!src || !dst || !src.spatial || !dst.spatial) continue;
+
+            const p1 = getAnchorPoint(src.spatial, dst.spatial);
+            const p2 = getAnchorPoint(dst.spatial, src.spatial);
+
             const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
             const curveOffset = Math.min(90, Math.max(30, dist * 0.35));
+
             const c1x = p1.x + p1.nx * curveOffset;
             const c1y = p1.y + p1.ny * curveOffset;
             const c2x = p2.x + p2.nx * curveOffset;
             const c2y = p2.y + p2.ny * curveOffset;
-            const path = document.createElementNS(svgNS, "path");
+
+            const path = document.createElementNS(SVG_NS, "path");
             path.setAttribute("d", `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`);
-            const tone = ["accent", "warning", "critical"].includes(node.appearance?.tone)
-                ? node.appearance.tone
-                : "neutral";
-            path.setAttribute("class", `edge-path tone-${tone}`);
-            if (node.endpoints.directed !== false) {
+            path.setAttribute("fill", "none");
+            path.setAttribute("stroke", "#7c88a1");
+            path.setAttribute("stroke-width", "2");
+            if (ep.directed !== false) {
                 path.setAttribute("marker-end", "url(#arrowhead)");
             }
             edgesGroupEl.appendChild(path);
-            const labelText = node.semantics?.label;
-            if (labelText && labelText !== node.id) {
-                const midX = (p1.x + 3 * c1x + 3 * c2x + p2.x) / 8;
-                const midY = (p1.y + 3 * c1y + 3 * c2y + p2.y) / 8;
-                const text = String(labelText);
-                const labelWidth = Math.max(28, text.length * 7 + 14);
-                const labelGroup = document.createElementNS(svgNS, "g");
-                labelGroup.setAttribute("class", "edge-label");
-                const background = document.createElementNS(svgNS, "rect");
-                background.setAttribute("class", "edge-label-bg");
-                background.setAttribute("x", String(midX - labelWidth / 2));
-                background.setAttribute("y", String(midY - 10));
-                background.setAttribute("width", String(labelWidth));
-                background.setAttribute("height", "20");
-                const textEl = document.createElementNS(svgNS, "text");
-                textEl.setAttribute("class", "edge-label-text");
+
+            const labelText = el.semantics?.label;
+            if (labelText && labelText !== el.id) {
+                const midX = (p1.x + p2.x) / 2;
+                const midY = (p1.y + p2.y) / 2;
+
+                const textEl = document.createElementNS(SVG_NS, "text");
                 textEl.setAttribute("x", String(midX));
-                textEl.setAttribute("y", String(midY));
-                textEl.textContent = text;
-                labelGroup.appendChild(background);
-                labelGroup.appendChild(textEl);
-                edgesGroupEl.appendChild(labelGroup);
+                textEl.setAttribute("y", String(midY - 6));
+                textEl.setAttribute("text-anchor", "middle");
+                textEl.setAttribute("fill", "#9aa3b5");
+                textEl.setAttribute("font-size", "11");
+                textEl.setAttribute("font-family", "var(--font-mono)");
+                textEl.textContent = labelText;
+                edgesGroupEl.appendChild(textEl);
             }
         }
     }
+
     function updateHUD() {
-        const count = state.nodes.size;
-        metaInfoEl.textContent = `canvas: ${state.canvasId} · rev ${state.revision} · ${count} item${count === 1 ? "" : "s"}`;
+        const count = state.elements.size;
+        metaInfoEl.textContent = `layer: ${state.layerId} · rev ${state.revision} · ${count} item${count === 1 ? "" : "s"}`;
         emptyHintEl.style.display = count === 0 ? "flex" : "none";
-        if (count === 0) state.hasAutoFitted = false;
+    }
+
+    function applyEnvelope(envelope) {
+        if (!envelope || !Array.isArray(envelope.mutations)) return;
+
+        if (envelope.target?.layer_id) {
+            state.layerId = envelope.target.layer_id;
+        }
+        if (typeof envelope.revision === "number") {
+            state.revision = envelope.revision;
+        }
+
+        if (envelope.source?.actor_id === "system:host") {
+            state.elements.clear();
+            nodesLayerEl.innerHTML = "";
+        }
+
+        for (const mut of envelope.mutations) {
+            const el = mut.element;
+            if (!el || !el.id) continue;
+
+            if (mut.op === "remove") {
+                state.elements.delete(el.id);
+                const domEl = document.getElementById(`usp-el-${el.id}`);
+                if (domEl) domEl.remove();
+            } else if (mut.op === "upsert" || mut.op === "patch") {
+                state.elements.set(el.id, el);
+                if (el.type !== "canvas.edge" && el.type !== "canvas.stroke") {
+                    renderElementDOM(el);
+                }
+            }
+        }
+
+        renderAllStrokes();
+        renderAllEdges();
+        updateHUD();
+
+        if (!state.hasAutoFitted && state.elements.size > 0) {
+            state.hasAutoFitted = true;
+            fitToScreen();
+        }
     }
 
     function isPlainObject(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);
     }
+
     function cloneValue(value) {
         if (Array.isArray(value)) return value.map(cloneValue);
         if (!isPlainObject(value)) return value;
@@ -805,6 +950,7 @@
         }
         return clone;
     }
+
     function deepMerge(target, patch) {
         if (Array.isArray(patch)) return patch.map(cloneValue);
         if (!isPlainObject(patch)) return patch;
@@ -824,48 +970,6 @@
         return merged;
     }
 
-    function applyEnvelope(envelope) {
-        if (!envelope || !Array.isArray(envelope.mutations)) return;
-        if (envelope.target?.canvas_id) {
-            state.canvasId = envelope.target.canvas_id;
-        }
-        if (typeof envelope.revision === "number") {
-            state.revision = envelope.revision;
-        }
-        if (envelope.source?.actor_id === "system:host") {
-            state.nodes.clear();
-            nodeElements.clear();
-            nodesLayerEl.innerHTML = "";
-            state.hasAutoFitted = false;
-        }
-        for (const mut of envelope.mutations) {
-            let node = mut?.node;
-            if (!node || node.id === null || node.id === undefined) continue;
-            if (mut.op === "remove") {
-                state.nodes.delete(node.id);
-                const el = nodeElements.get(node.id);
-                if (el) el.remove();
-                nodeElements.delete(node.id);
-            } else if (mut.op === "upsert" || mut.op === "patch") {
-                if (mut.op === "patch") node = deepMerge(state.nodes.get(node.id), node);
-                state.nodes.set(node.id, node);
-                if (node.kind === "edge") {
-                    const el = nodeElements.get(node.id);
-                    if (el) el.remove();
-                    nodeElements.delete(node.id);
-                } else {
-                    renderNodeElement(node);
-                }
-            }
-        }
-        renderAllEdges();
-        updateHUD();
-        const hasSpatialNodes = [...state.nodes.values()].some((node) => node.kind !== "edge" && node.geometry);
-        if (!state.hasAutoFitted && hasSpatialNodes) {
-            state.hasAutoFitted = true;
-            fitToScreen();
-        }
-    }
 
     function setConnectionStatus(status) {
         const labels = {
@@ -899,6 +1003,7 @@
             setConnectionStatus("reconnecting");
         };
     }
+
     applyCamera();
     connectSSE();
 </script>

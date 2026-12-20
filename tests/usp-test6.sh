@@ -16,10 +16,12 @@ inspect() {
 
 mutate <<'JSON'
 {
-  "target": { "canvas_id": "mutations-demo" },
+  "usp": "0.2",
+  "target": { "layer_id": "mutations-demo" },
+  "profiles": ["usp.profile.canvas-2d"],
   "source": { "actor_id": "agent:phase2-atomicity" },
   "mutations": [
-    { "op": "upsert", "node": { "id": "p2a-existing", "geometry": { "x": 100, "y": 120 }, "semantics": { "label": "State patch target" }, "content": { "mime": "text/markdown", "body": "Body retained across a state-only patch.", "state": { "step": "initial" } } } }
+    { "op": "upsert", "element": { "id": "p2a-existing", "spatial": { "x": 100, "y": 120 }, "semantics": { "label": "State patch target" }, "data": { "mime": "text/markdown", "body": "Body retained across a state-only patch.", "state": { "step": "initial" } } } }
   ]
 }
 JSON
@@ -28,11 +30,12 @@ before_revision="$(inspect | python3 -c 'import json, sys; print(json.load(sys.s
 
 response="$(curl -sS -w $'\n%{http_code}' -X POST "${BASE_URL}/mutate" -H "Content-Type: application/json" --data-binary @- <<'JSON'
 {
-  "target": { "canvas_id": "mutations-demo" },
+  "usp": "0.2",
+  "target": { "layer_id": "mutations-demo" },
   "source": { "actor_id": "agent:phase2-atomicity" },
   "mutations": [
-    { "op": "upsert", "node": { "id": "p2a-should-not-exist", "semantics": { "label": "Must roll back" } } },
-    { "op": "patch", "node": { "id": "p2a-missing", "semantics": { "label": "Missing target" } } }
+    { "op": "upsert", "element": { "id": "p2a-should-not-exist", "semantics": { "label": "Must roll back" } } },
+    { "op": "patch", "element": { "id": "p2a-missing", "semantics": { "label": "Missing target" } } }
   ]
 }
 JSON
@@ -43,12 +46,12 @@ if [[ "$status" != "400" ]]; then
     printf 'Expected HTTP 400 for invalid batch, received %s\n%s\n' "$status" "$error_body" >&2
     exit 1
 fi
-python3 -c 'import json, sys; error = json.load(sys.stdin); assert error["ok"] is False and "Cannot patch non-existent node" in error["error"]' <<<"$error_body"
+python3 -c 'import json, sys; error = json.load(sys.stdin); assert error["ok"] is False and "Cannot patch non-existent element" in error["error"]' <<<"$error_body"
 
 inspect | python3 -c '
 import json, sys
 snapshot = json.load(sys.stdin)
-ids = {mutation["node"]["id"] for mutation in snapshot["mutations"]}
+ids = {mutation["element"]["id"] for mutation in snapshot["mutations"]}
 assert snapshot["revision"] == int(sys.argv[1])
 assert "p2a-existing" in ids and "p2a-should-not-exist" not in ids
 print("Atomic rollback verified: failed batch returned HTTP 400 without changing revision or creating its first node.")
@@ -56,10 +59,11 @@ print("Atomic rollback verified: failed batch returned HTTP 400 without changing
 
 mutate <<'JSON'
 {
-  "target": { "canvas_id": "mutations-demo" },
+  "usp": "0.2",
+  "target": { "layer_id": "mutations-demo" },
   "source": { "actor_id": "agent:phase2-atomicity" },
   "mutations": [
-    { "op": "patch", "node": { "id": "p2a-existing", "content": { "state": { "step": "state-only", "healthy": true } } } }
+    { "op": "patch", "element": { "id": "p2a-existing", "data": { "state": { "step": "state-only", "healthy": true } } } }
   ]
 }
 JSON
@@ -67,10 +71,10 @@ JSON
 inspect | python3 -c '
 import json, sys
 snapshot = json.load(sys.stdin)
-nodes = {mutation["node"]["id"]: mutation["node"] for mutation in snapshot["mutations"]}
+nodes = {mutation["element"]["id"]: mutation["element"] for mutation in snapshot["mutations"]}
 node = nodes["p2a-existing"]
-assert node["content"]["body"] == "Body retained across a state-only patch."
-assert node["content"]["state"] == {"step": "state-only", "healthy": True}
+assert node["data"]["body"] == "Body retained across a state-only patch."
+assert node["data"]["state"] == {"step": "state-only", "healthy": True}
 assert snapshot["revision"] == int(sys.argv[1]) + 1
-print("Deep patch verified: content.state changed while body was preserved.")
+print("Deep patch verified: data.state changed while body was preserved.")
 ' "$before_revision"

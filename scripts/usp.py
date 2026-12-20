@@ -147,10 +147,11 @@ def cmd_mutate(args: argparse.Namespace) -> int:
         print(json.dumps({"ok": False, "error": f"Invalid JSON input: {exc}"}), file=sys.stderr)
         return 1
 
-    # Inject minimal defaults if an agent omits boilerplate wrapper keys
-    envelope.setdefault("usp", "0.1")
-    envelope.setdefault("target", {"canvas_id": "default"})
+    # Inject minimal USP v0.2 defaults if an agent omits wrapper boilerplate
+    envelope.setdefault("usp", "0.2")
+    envelope.setdefault("target", {"layer_id": "default"})
     envelope.setdefault("source", {"actor_id": "agent:cli", "actor_type": "agent"})
+    envelope.setdefault("profiles", ["usp.profile.canvas-2d"])
 
     res = http_json("POST", "/mutate", payload=envelope)
     status = res.pop("_http_status", 200)
