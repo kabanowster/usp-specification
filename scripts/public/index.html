@@ -138,6 +138,10 @@
             padding: 0;
         }
 
+        .usp-item.variant-raw .node-iframe {
+            height: 100%;
+        }
+
         /* Appearance Tones */
         .usp-item.tone-accent {
             border-color: var(--accent);
@@ -428,6 +432,83 @@
             font-size: 14px;
             opacity: 0.7;
         }
+
+        /* Selection highlight for agent communication ("focus on this") */
+        .usp-item.is-selected {
+            outline: 2px solid #5b8cff;
+            outline-offset: 2px;
+            box-shadow: 0 0 0 4px rgba(91, 140, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.45);
+        }
+
+        /* Minimal hover controls: delete & corner resize */
+        .node-delete-btn {
+            opacity: 0;
+            background: transparent;
+            border: none;
+            color: #8b95aa;
+            font-size: 14px;
+            line-height: 1;
+            padding: 2px 5px;
+            margin-left: 6px;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: opacity 0.15s, color 0.15s, background 0.15s;
+        }
+
+        .usp-item:hover .node-delete-btn {
+            opacity: 1;
+        }
+
+        .node-delete-btn:hover {
+            color: #ff6b6b;
+            background: rgba(255, 107, 107, 0.15);
+        }
+
+        .node-resize-handle {
+            position: absolute;
+            right: 2px;
+            bottom: 2px;
+            width: 14px;
+            height: 14px;
+            cursor: nwse-resize;
+            opacity: 0;
+            transition: opacity 0.15s;
+            background: linear-gradient(135deg, transparent 50%, #6b7690 50%);
+            border-bottom-right-radius: 8px;
+            z-index: 20;
+        }
+
+        .usp-item:hover .node-resize-handle {
+            opacity: 0.85;
+        }
+
+        /* Freehand Marker Mode */
+        body.pen-mode #viewport {
+            cursor: crosshair;
+        }
+
+        #pen-toggle.active {
+            background: #ef5350;
+            border-color: #ef5350;
+            color: #fff;
+        }
+
+        .hud-select {
+            background: #1b202c;
+            color: #e6e9f0;
+            border: 1px solid #2e3648;
+            border-radius: 6px;
+            padding: 4px 8px;
+            font-family: var(--font-mono);
+            font-size: 12px;
+            cursor: pointer;
+            outline: none;
+        }
+        .hud-select:hover {
+            border-color: #5b8cff;
+        }
+
+
     </style>
 </head>
 <body>
@@ -437,8 +518,13 @@
         <span id="status-text" title="Connecting to live canvas">Connecting</span>
         <strong>USP Canvas</strong>
         <span id="meta-info" class="mono">canvas: default · rev 0 · 0 nodes</span>
+        <select id="layer-select" class="hud-select" title="Switch active spatial layer">
+            <option value="default">layer: default</option>
+        </select>
     </div>
     <div class="hud-pill">
+        <button id="pen-toggle" class="hud-btn" title="Freehand Marker (P)">✎ Mark</button>
+        <button id="clear-marks-btn" class="hud-btn" title="Remove all human marks">⌫ Marks</button>
         <span id="zoom-label" class="mono">100%</span>
         <button id="btn-fit" title="Fit all nodes in view">Fit</button>
         <button id="btn-reset-zoom" title="Reset zoom to 100%">1:1</button>
@@ -596,6 +682,163 @@
         }
     });
 
+    // DRAGGABLE ELEMENTS
+    const CLIENT_ACTOR_ID = `human:web-${Math.random().toString(36).slice(2, 7)}`;
+    const pendingPatches = new Map();
+    let patchFlushTimer = null;
+
+    function queueHumanPatch(elId, patchObj) {
+        const prev = pendingPatches.get(elId) || {};
+        pendingPatches.set(elId, {
+            ...prev,
+            ...patchObj,
+            spatial: patchObj.spatial ? {...(prev.spatial || {}), ...patchObj.spatial} : prev.spatial,
+            semantics: patchObj.semantics ? {...(prev.semantics || {}), ...patchObj.semantics} : prev.semantics,
+        });
+
+        if (patchFlushTimer) clearTimeout(patchFlushTimer);
+        patchFlushTimer = setTimeout(async () => {
+            const mutations = [...pendingPatches.entries()].map(([id, body]) => ({
+                op: "patch",
+                element: {id, ...body},
+            }));
+            pendingPatches.clear();
+            if (mutations.length === 0) return;
+
+            await fetch("/mutate", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    usp: "0.2",
+                    target: {layer_id: state.layerId},
+                    source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
+                    mutations,
+                }),
+            }).catch(() => {});
+        }, 100);
+    }
+
+    async function deleteElementHuman(elId) {
+        state.elements.delete(elId);
+        document.getElementById(`usp-el-${elId}`)?.remove();
+        renderAllEdges();
+        updateHUD();
+
+        await fetch("/mutate", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+                usp: "0.2",
+                target: {layer_id: state.layerId},
+                source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
+                mutations: [{op: "remove", element: {id: elId}}],
+            }),
+        }).catch(() => {});
+    }
+
+    async function clearHumanMarks() {
+        const markIds = [...state.elements.values()]
+            .filter((el) => el.type === "canvas.stroke" && el.semantics?.role === "annotation")
+            .map((el) => el.id);
+
+        if (markIds.length === 0) return;
+
+        for (const id of markIds) state.elements.delete(id);
+        renderAllStrokes();
+        updateHUD();
+
+        await fetch("/mutate", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({
+                usp: "0.2",
+                target: {layer_id: state.layerId},
+                source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
+                mutations: markIds.map((id) => ({op: "remove", element: {id}})),
+            }),
+        }).catch(() => {});
+    }
+
+    document.getElementById("clear-marks-btn")?.addEventListener("click", clearHumanMarks);
+
+    // --- freehand marker
+    let penMode = false;
+    const penToggleBtn = document.getElementById("pen-toggle");
+
+    function setPenMode(enabled) {
+        penMode = enabled;
+        document.body.classList.toggle("pen-mode", penMode);
+        penToggleBtn?.classList.toggle("active", penMode);
+    }
+
+    penToggleBtn?.addEventListener("click", () => setPenMode(!penMode));
+    window.addEventListener("keydown", (e) => {
+        if (e.target.matches("input, textarea") || e.metaKey || e.ctrlKey) return;
+        if (e.key === "p" || e.key === "P") setPenMode(!penMode);
+        if (e.key === "Escape" && penMode) setPenMode(false);
+    });
+
+    function screenToWorld(clientX, clientY) {
+        return [
+            Math.round((clientX - state.camera.x) / state.camera.zoom),
+            Math.round((clientY - state.camera.y) / state.camera.zoom),
+        ];
+    }
+
+    viewportEl.addEventListener("mousedown", (e) => {
+        if (!penMode || e.button !== 0) return;
+        e.stopImmediatePropagation();
+
+        const strokeId = `el-mark-${Date.now().toString(36)}`;
+        const points = [screenToWorld(e.clientX, e.clientY)];
+        const strokeEl = {
+            id: strokeId,
+            type: "canvas.stroke",
+            spatial: {points},
+            semantics: {label: "Human Mark", role: "annotation"},
+            style: {tone: "critical", emphasis: "high"},
+        };
+
+        state.elements.set(strokeId, strokeEl);
+        renderAllStrokes();
+        updateHUD();
+
+        const onDrawMove = (mv) => {
+            const pt = screenToWorld(mv.clientX, mv.clientY);
+            const last = points[points.length - 1];
+            if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 4) {
+                points.push(pt);
+                renderAllStrokes();
+            }
+        };
+
+        const onDrawUp = async () => {
+            window.removeEventListener("mousemove", onDrawMove);
+            window.removeEventListener("mouseup", onDrawUp);
+
+            if (points.length < 2) {
+                state.elements.delete(strokeId);
+                renderAllStrokes();
+                updateHUD();
+                return;
+            }
+
+            await fetch("/mutate", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    usp: "0.2",
+                    target: {layer_id: state.layerId},
+                    source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
+                    mutations: [{op: "upsert", element: strokeEl}],
+                }),
+            }).catch(() => {});
+        };
+
+        window.addEventListener("mousemove", onDrawMove);
+        window.addEventListener("mouseup", onDrawUp);
+    }, true);
+
     // --- Lightweight Safe Markdown Renderer ---
     function escapeHtml(str) {
         return String(str)
@@ -737,6 +980,99 @@
         };
     }
 
+    const pendingStatePatches = new Map();
+    let stateFlushTimer = null;
+
+    function queueWidgetStatePatch(elId, statePatch) {
+        const existing = pendingStatePatches.get(elId) || {};
+        pendingStatePatches.set(elId, {...existing, ...statePatch});
+
+        if (stateFlushTimer) clearTimeout(stateFlushTimer);
+        stateFlushTimer = setTimeout(async () => {
+            const mutations = [...pendingStatePatches.entries()].map(([id, stateObj]) => ({
+                op: "patch",
+                element: {
+                    id,
+                    data: {state: stateObj},
+                },
+            }));
+            pendingStatePatches.clear();
+            if (mutations.length === 0) return;
+
+            await fetch("/mutate", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                    usp: "0.2",
+                    target: {layer_id: state.layerId},
+                    source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
+                    mutations,
+                }),
+            }).catch(() => {});
+        }, 120);
+    }
+
+    function buildWidgetSrcdoc(elId, rawHtml, initialState) {
+        const safeStateJson = JSON.stringify(initialState || {}).replace(/</g, "\\u003c");
+        const bridgeScript = `<script>
+        (function() {
+          const _listeners = [];
+          function _notify() {
+            _listeners.forEach(function(fn) {
+              try { fn(window.usp.state); } catch (e) { console.error(e); }
+            });
+          }
+          window.usp = {
+            id: ${JSON.stringify(elId)},
+            state: ${safeStateJson},
+            setState(partial) {
+              if (!partial || typeof partial !== "object") return;
+              Object.assign(this.state, partial);
+              _notify();
+              window.parent.postMessage({ type: "usp:setState", state: partial }, "*");
+            },
+            onState(cb) {
+              if (typeof cb === "function") {
+                _listeners.push(cb);
+                cb(this.state);
+              }
+            }
+          };
+          window.addEventListener("message", function(evt) {
+            if (evt.data && evt.data.type === "usp:syncState" && evt.data.state) {
+              window.usp.state = evt.data.state;
+              _notify();
+            }
+          });
+        })();
+      <\/script>`;
+
+        if (/<head[^>]*>/i.test(rawHtml)) {
+            return rawHtml.replace(/<head[^>]*>/i, (match) => `${match}\n${bridgeScript}`);
+        }
+        return `${bridgeScript}\n${rawHtml}`;
+    }
+
+    window.addEventListener("message", (event) => {
+        if (!event.data || event.data.type !== "usp:setState" || typeof event.data.state !== "object") {
+            return;
+        }
+        // Identify which element's iframe emitted this message
+        const iframes = nodesLayerEl.querySelectorAll("iframe.node-iframe");
+        for (const iframe of iframes) {
+            if (iframe.contentWindow === event.source) {
+                const elId = iframe.dataset.elementId;
+                const cached = elId ? state.elements.get(elId) : null;
+                if (cached) {
+                    cached.data = cached.data || {};
+                    cached.data.state = {...(cached.data.state || {}), ...event.data.state};
+                    queueWidgetStatePatch(elId, event.data.state);
+                }
+                break;
+            }
+        }
+    });
+
     function renderElementDOM(elData) {
         let domEl = document.getElementById(`usp-el-${elData.id}`);
         if (!domEl) {
@@ -765,6 +1101,7 @@
         domEl.style.width = `${sp.w ?? 280}px`;
         domEl.style.height = `${sp.h ?? 150}px`;
         domEl.style.zIndex = String(sp.z ?? (elType === "canvas.group" ? 0 : 10));
+        domEl.classList.toggle("is-selected", Boolean(sem.selected));
 
         const label = escapeHtml(sem.label || elData.id);
         const role = escapeHtml(sem.role || "");
@@ -774,16 +1111,30 @@
         const body = data.body || "";
 
         if (mime === "text/html") {
-            domEl.innerHTML = `
-          <div class="node-header">
-            <span class="node-title">${label}</span>
-            ${roleBadge}
-          </div>
-          <iframe class="node-iframe" sandbox="allow-scripts" srcdoc="${escapeHtml(body)}"></iframe>
-        `;
+            const widgetState = data.state || {};
+            let iframe = domEl.querySelector("iframe.node-iframe");
+
+            if (!iframe || iframe.dataset.bodyHash !== body) {
+                domEl.innerHTML = `
+            <div class="node-header">
+              <span class="node-title">${label}</span>
+              ${roleBadge}
+              <button class="node-delete-btn" title="Remove">×</button>
+            </div>
+            <iframe class="node-iframe" sandbox="allow-scripts" data-element-id="${escapeHtml(elData.id)}"></iframe>
+          `;
+                iframe = domEl.querySelector("iframe.node-iframe");
+                iframe.dataset.bodyHash = body;
+                iframe.srcdoc = buildWidgetSrcdoc(elData.id, body, widgetState);
+            } else {
+                // Body unchanged — update header text and push live state without reloading iframe
+                const titleEl = domEl.querySelector(".node-title");
+                if (titleEl) titleEl.textContent = sem.label || elData.id;
+                iframe.contentWindow?.postMessage({type: "usp:syncState", state: widgetState}, "*");
+            }
         } else if (mime === "image/svg+xml" && typeof body === "string" && body.trim().startsWith("<svg")) {
             domEl.innerHTML = `
-          <div class="node-header"><span class="node-title">${label}</span>${roleBadge}</div>
+          <div class="node-header"><span class="node-title">${label}</span>${roleBadge}<button class="node-delete-btn" title="Remove">×</button></div>
           <div class="node-body">${body}</div>
         `;
         } else {
@@ -808,10 +1159,163 @@
           <div class="node-header">
             <span class="node-title">${label}</span>
             ${roleBadge}
+            <button class="node-delete-btn" title="Remove">×</button>
           </div>
           ${renderedBody ? `<div class="node-body">${renderedBody}</div>` : ""}
           ${tags}
         `;
+        }
+
+        if (!domEl.dataset.dragBound) {
+            domEl.dataset.dragBound = "1";
+            domEl.addEventListener("mousedown", (e) => {
+                // Drag via header (or anywhere if raw variant)
+                const isHeader = e.target.closest(".node-header");
+                const isRaw = domEl.classList.contains("variant-raw");
+                if (!isHeader && !isRaw) return;
+                e.stopPropagation();
+
+                const id = elData.id;
+                const current = state.elements.get(id);
+                if (!current?.spatial) return;
+
+                const startMouseX = e.clientX;
+                const startMouseY = e.clientY;
+                const startElX = current.spatial.x ?? 80;
+                const startElY = current.spatial.y ?? 80;
+
+                const onMove = (moveEvt) => {
+                    const dx = (moveEvt.clientX - startMouseX) / state.camera.zoom;
+                    const dy = (moveEvt.clientY - startMouseY) / state.camera.zoom;
+                    const nextX = Math.round(startElX + dx);
+                    const nextY = Math.round(startElY + dy);
+
+                    current.spatial.x = nextX;
+                    current.spatial.y = nextY;
+                    current.spatial.pinned = true;
+
+                    domEl.style.left = `${nextX}px`;
+                    domEl.style.top = `${nextY}px`;
+
+                    renderAllEdges();
+                    queueHumanMove(id, nextX, nextY);
+                };
+
+                const onUp = () => {
+                    window.removeEventListener("mousemove", onMove);
+                    window.removeEventListener("mouseup", onUp);
+                };
+
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+            });
+        }
+
+        if (!domEl.querySelector(".node-resize-handle")) {
+            const handle = document.createElement("div");
+            handle.className = "node-resize-handle";
+            domEl.appendChild(handle);
+        }
+
+        if (!domEl.dataset.controlsBound) {
+            domEl.dataset.controlsBound = "1";
+
+            domEl.addEventListener("click", (e) => {
+                if (e.target.closest(".node-delete-btn")) {
+                    e.stopPropagation();
+                    deleteElementHuman(elData.id);
+                    return;
+                }
+
+                // Click header (without dragging) to toggle selection for agent context
+                if (e.target.closest(".node-header") && !domEl.dataset.wasDragged) {
+                    const current = state.elements.get(elData.id);
+                    if (!current) return;
+                    const nextSelected = !current.semantics?.selected;
+                    current.semantics = {...(current.semantics || {}), selected: nextSelected};
+                    domEl.classList.toggle("is-selected", nextSelected);
+                    queueHumanPatch(elData.id, {semantics: {selected: nextSelected}});
+                }
+                delete domEl.dataset.wasDragged;
+            });
+
+            domEl.addEventListener("mousedown", (e) => {
+                if (e.target.closest(".node-delete-btn")) return;
+
+                // 1. Corner Resize
+                if (e.target.closest(".node-resize-handle")) {
+                    e.stopPropagation();
+                    const current = state.elements.get(elData.id);
+                    if (!current?.spatial) return;
+
+                    const startX = e.clientX;
+                    const startY = e.clientY;
+                    const startW = current.spatial.w ?? 280;
+                    const startH = current.spatial.h ?? 150;
+
+                    domEl.querySelectorAll("iframe").forEach((f) => (f.style.pointerEvents = "none"));
+
+                    const onResizeMove = (mv) => {
+                        const nextW = Math.max(140, Math.round(startW + (mv.clientX - startX) / state.camera.zoom));
+                        const nextH = Math.max(80, Math.round(startH + (mv.clientY - startY) / state.camera.zoom));
+                        current.spatial.w = nextW;
+                        current.spatial.h = nextH;
+
+                        domEl.style.width = `${nextW}px`;
+                        domEl.style.height = `${nextH}px`;
+                        renderAllEdges();
+                        queueHumanPatch(elData.id, {spatial: {w: nextW, h: nextH}});
+                    };
+
+                    const onResizeUp = () => {
+                        domEl.querySelectorAll("iframe").forEach((f) => (f.style.pointerEvents = ""));
+                        window.removeEventListener("mousemove", onResizeMove);
+                        window.removeEventListener("mouseup", onResizeUp);
+                    };
+
+                    window.addEventListener("mousemove", onResizeMove);
+                    window.addEventListener("mouseup", onResizeUp);
+                    return;
+                }
+
+                // 2. Header Move (or anywhere on raw variant)
+                const isHeader = e.target.closest(".node-header");
+                const isRaw = domEl.classList.contains("variant-raw");
+                if (!isHeader && !isRaw) return;
+                e.stopPropagation();
+
+                const current = state.elements.get(elData.id);
+                if (!current?.spatial) return;
+
+                const startMouseX = e.clientX;
+                const startMouseY = e.clientY;
+                const startElX = current.spatial.x ?? 80;
+                const startElY = current.spatial.y ?? 80;
+
+                const onMove = (moveEvt) => {
+                    const dx = (moveEvt.clientX - startMouseX) / state.camera.zoom;
+                    const dy = (moveEvt.clientY - startMouseY) / state.camera.zoom;
+                    if (Math.hypot(dx, dy) > 3) domEl.dataset.wasDragged = "1";
+
+                    const nextX = Math.round(startElX + dx);
+                    const nextY = Math.round(startElY + dy);
+                    current.spatial.x = nextX;
+                    current.spatial.y = nextY;
+
+                    domEl.style.left = `${nextX}px`;
+                    domEl.style.top = `${nextY}px`;
+                    renderAllEdges();
+                    queueHumanPatch(elData.id, {spatial: {x: nextX, y: nextY}});
+                };
+
+                const onUp = () => {
+                    window.removeEventListener("mousemove", onMove);
+                    window.removeEventListener("mouseup", onUp);
+                };
+
+                window.addEventListener("mousemove", onMove);
+                window.addEventListener("mouseup", onUp);
+            });
         }
     }
 
@@ -898,13 +1402,29 @@
     function applyEnvelope(envelope) {
         if (!envelope || !Array.isArray(envelope.mutations)) return;
 
-        if (envelope.target?.layer_id) {
-            state.layerId = envelope.target.layer_id;
+        const incomingLayer = envelope.target?.layer_id;
+
+        // Ignore live mutations targeting a different layer, but refresh the dropdown counts
+        if (incomingLayer && incomingLayer !== state.layerId) {
+            refreshLayerList();
+            return;
+        }
+
+        if (incomingLayer) {
+            state.layerId = incomingLayer;
         }
         if (typeof envelope.revision === "number") {
             state.revision = envelope.revision;
         }
 
+        // Skip re-applying our own echoed browser patches
+        if (envelope.source?.actor_id === CLIENT_ACTOR_ID) {
+            updateHUD();
+            refreshLayerList();
+            return;
+        }
+
+        // Full snapshot replacement
         if (envelope.source?.actor_id === "system:host") {
             state.elements.clear();
             nodesLayerEl.innerHTML = "";
@@ -929,12 +1449,107 @@
         renderAllStrokes();
         renderAllEdges();
         updateHUD();
+        refreshLayerList();
 
         if (!state.hasAutoFitted && state.elements.size > 0) {
             state.hasAutoFitted = true;
             fitToScreen();
         }
     }
+    function applyEnvelope(envelope) {
+        if (!envelope || !Array.isArray(envelope.mutations)) return;
+
+        const incomingLayer = envelope.target?.layer_id;
+
+        // Ignore live mutations targeting a different layer, but refresh the dropdown counts
+        if (incomingLayer && incomingLayer !== state.layerId) {
+            refreshLayerList();
+            return;
+        }
+
+        if (incomingLayer) {
+            state.layerId = incomingLayer;
+        }
+        if (typeof envelope.revision === "number") {
+            state.revision = envelope.revision;
+        }
+
+        // Skip re-applying our own echoed browser patches
+        if (envelope.source?.actor_id === CLIENT_ACTOR_ID) {
+            updateHUD();
+            refreshLayerList();
+            return;
+        }
+
+        // Full snapshot replacement
+        if (envelope.source?.actor_id === "system:host") {
+            state.elements.clear();
+            nodesLayerEl.innerHTML = "";
+        }
+
+        for (const mut of envelope.mutations) {
+            const el = mut.element;
+            if (!el || !el.id) continue;
+
+            if (mut.op === "remove") {
+                state.elements.delete(el.id);
+                const domEl = document.getElementById(`usp-el-${el.id}`);
+                if (domEl) domEl.remove();
+            } else if (mut.op === "upsert" || mut.op === "patch") {
+                state.elements.set(el.id, el);
+                if (el.type !== "canvas.edge" && el.type !== "canvas.stroke") {
+                    renderElementDOM(el);
+                }
+            }
+        }
+
+        renderAllStrokes();
+        renderAllEdges();
+        updateHUD();
+        refreshLayerList();
+
+        if (!state.hasAutoFitted && state.elements.size > 0) {
+            state.hasAutoFitted = true;
+            fitToScreen();
+        }
+    }
+    const layerSelectEl = document.getElementById("layer-select");
+
+    async function refreshLayerList() {
+        try {
+            const res = await fetch("/layers");
+            const data = await res.json();
+            if (!Array.isArray(data.layers) || !layerSelectEl) return;
+
+            const current = state.layerId;
+            layerSelectEl.innerHTML = "";
+            for (const item of data.layers) {
+                const opt = document.createElement("option");
+                opt.value = item.layer_id;
+                opt.textContent = `layer: ${item.layer_id} (${item.element_count})`;
+                if (item.layer_id === current) opt.selected = true;
+                layerSelectEl.appendChild(opt);
+            }
+        } catch (_) {}
+    }
+
+    async function switchLayer(nextLayerId) {
+        state.layerId = nextLayerId;
+        state.hasAutoFitted = false;
+        state.elements.clear();
+        nodesLayerEl.innerHTML = "";
+        renderAllStrokes();
+        renderAllEdges();
+
+        const res = await fetch(`/inspect?detail=full&layer=${encodeURIComponent(nextLayerId)}`);
+        const snap = await res.json();
+        applyEnvelope(snap);
+        refreshLayerList();
+    }
+
+    layerSelectEl?.addEventListener("change", (e) => {
+        switchLayer(e.target.value);
+    });
 
     function isPlainObject(value) {
         return value !== null && typeof value === "object" && !Array.isArray(value);

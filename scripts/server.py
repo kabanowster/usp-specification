@@ -38,24 +38,53 @@ class SceneStore:
         self.subscribers: list[queue.Queue] = []
         self.state = self._load_initial()
 
+    def _new_layer(self) -> dict:
+        return {
+            "revision": 0,
+            "elements": {},
+        }
+
     def _empty_state(self) -> dict:
         return {
             "usp": "0.2",
-            "layer_id": "default",
-            "revision": 0,
+            "active_layer_id": "default",
             "profiles": list(SUPPORTED_PROFILES),
-            "elements": {},
+            "layers": {
+                "default": self._new_layer(),
+            },
         }
 
     def _load_initial(self) -> dict:
         if self.state_file.exists():
             try:
                 data = json.loads(self.state_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and data.get("usp") == "0.2" and "elements" in data:
+                if isinstance(data, dict) and data.get("usp") == "0.2" and "layers" in data:
                     return data
             except (json.JSONDecodeError, OSError):
                 pass
         return self._empty_state()
+
+    def _get_layer(self, layer_id: str | None = None) -> tuple[str, dict]:
+        lid = str(layer_id or self.state.get("active_layer_id") or "default")
+        if lid not in self.state["layers"]:
+            self.state["layers"][lid] = self._new_layer()
+        return lid, self.state["layers"][lid]
+
+    def list_layers(self) -> dict:
+        with self.lock:
+            return {
+                "usp": "0.2",
+                "active_layer_id": self.state["active_layer_id"],
+                "layers": [
+                    {
+                        "layer_id": lid,
+                        "revision": ldata["revision"],
+                        "element_count": len(ldata["elements"]),
+                    }
+                    for lid, ldata in self.state["layers"].items()
+                ],
+            }
+
 
     def _persist(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
@@ -88,18 +117,16 @@ class SceneStore:
         for q in dead:
             self.subscribers.remove(q)
 
-    def reset(self) -> dict:
+    def build_snapshot(
+            self,
+            detail: str = "full",
+            ids: list[str] | None = None,
+            layer_id: str | None = None,
+    ) -> dict:
         with self.lock:
-            self.state = self._empty_state()
-            self._persist()
-            snapshot = self.build_snapshot(detail="full")
-            self._broadcast(snapshot)
-            return {"ok": True, "revision": 0}
-
-    def build_snapshot(self, detail: str = "full", ids: list[str] | None = None) -> dict:
-        with self.lock:
+            lid, layer = self._get_layer(layer_id)
             mutations = []
-            for el_id, el in self.state["elements"].items():
+            for el_id, el in layer["elements"].items():
                 if ids and el_id not in ids:
                     continue
                 el_copy = copy.deepcopy(el)
@@ -109,12 +136,26 @@ class SceneStore:
 
             return {
                 "usp": "0.2",
-                "target": {"layer_id": self.state["layer_id"]},
+                "target": {"layer_id": lid},
                 "source": {"actor_id": "system:host", "actor_type": "system"},
-                "revision": self.state["revision"],
+                "revision": layer["revision"],
                 "profiles": list(self.state.get("profiles", SUPPORTED_PROFILES)),
                 "mutations": mutations,
             }
+
+    def reset(self, layer_id: str | None = None) -> dict:
+        with self.lock:
+            if layer_id:
+                lid, _ = self._get_layer(layer_id)
+                self.state["layers"][lid] = self._new_layer()
+            else:
+                self.state = self._empty_state()
+                lid = "default"
+            self._persist()
+            snap = self.build_snapshot(layer_id=lid)
+            self._broadcast(snap)
+            return snap
+
 
     def apply_envelope(self, envelope: dict) -> dict:
         with self.lock:
@@ -143,9 +184,11 @@ class SceneStore:
         source.setdefault("actor_type", "agent")
 
         with self.lock:
-            if target.get("layer_id"):
-                self.state["layer_id"] = str(target["layer_id"])
+            lid, layer = self._get_layer(target.get("layer_id"))
+            if source.get("actor_type") == "agent":
+                self.state["active_layer_id"] = lid
 
+            elements = layer["elements"]
             committed_mutations = []
             touched_ids: list[str] = []
 
@@ -160,30 +203,29 @@ class SceneStore:
                 el_id = str(raw_el["id"])
 
                 if op == "upsert":
-                    existing = self.state["elements"].get(el_id)
+                    existing = elements.get(el_id)
                     normalized = self._normalize_element(raw_el, existing)
-                    self.state["elements"][el_id] = normalized
+                    elements[el_id] = normalized
                     touched_ids.append(el_id)
                     committed_mutations.append({"op": "upsert", "element": copy.deepcopy(normalized)})
 
                 elif op == "patch":
-                    existing = self.state["elements"].get(el_id)
+                    existing = elements.get(el_id)
                     if not existing:
-                        raise ValueError(f"Cannot patch non-existent element '{el_id}'.")
+                        raise ValueError(f"Cannot patch non-existent element '{el_id}' in layer '{lid}'.")
                     merged = deep_merge(existing, raw_el)
                     normalized = self._normalize_element(merged, existing)
-                    self.state["elements"][el_id] = normalized
+                    elements[el_id] = normalized
                     touched_ids.append(el_id)
                     committed_mutations.append({"op": "patch", "element": copy.deepcopy(normalized)})
 
                 elif op == "remove":
-                    if el_id in self.state["elements"]:
-                        del self.state["elements"][el_id]
+                    if el_id in elements:
+                        del elements[el_id]
                         committed_mutations.append({"op": "remove", "element": {"id": el_id}})
-                        # Referential integrity: prune edges referencing deleted element
                         dangling = [
                             eid
-                            for eid, eel in self.state["elements"].items()
+                            for eid, eel in elements.items()
                             if eel.get("type") == "canvas.edge"
                                and (
                                        eel.get("spatial", {}).get("endpoints", {}).get("from") == el_id
@@ -191,32 +233,32 @@ class SceneStore:
                                )
                         ]
                         for eid in dangling:
-                            del self.state["elements"][eid]
+                            del elements[eid]
                             committed_mutations.append({"op": "remove", "element": {"id": eid}})
                 else:
                     raise ValueError(f"Unsupported operation '{op}' at index {idx}.")
 
-            self._resolve_layout(touched_ids)
+            self._resolve_layout(layer, touched_ids)
 
             for item in committed_mutations:
                 eid = item["element"]["id"]
-                if item["op"] in ("upsert", "patch") and eid in self.state["elements"]:
-                    item["element"] = copy.deepcopy(self.state["elements"][eid])
+                if item["op"] in ("upsert", "patch") and eid in elements:
+                    item["element"] = copy.deepcopy(elements[eid])
 
-            self.state["revision"] += 1
-            revision = self.state["revision"]
+            layer["revision"] += 1
+            revision = layer["revision"]
             self._persist()
 
             outbound = {
                 "usp": "0.2",
-                "target": {"layer_id": self.state["layer_id"]},
+                "target": {"layer_id": lid},
                 "source": source,
                 "revision": revision,
                 "profiles": list(self.state.get("profiles", SUPPORTED_PROFILES)),
                 "mutations": committed_mutations,
             }
             self._broadcast(outbound)
-            return {"ok": True, "revision": revision, "applied": len(committed_mutations)}
+            return {"ok": True, "layer_id": lid, "revision": revision, "applied": len(committed_mutations)}
 
     def _normalize_element(self, raw: dict, existing: dict | None) -> dict:
         el_type = raw.get("type") or (existing.get("type") if existing else "canvas.card")
@@ -391,16 +433,22 @@ class USPRequestHandler(BaseHTTPRequestHandler):
 
         path = parsed.path
         if path == "/health":
-            self._send_json(HTTPStatus.OK, {"ok": True, "revision": STORE.state["revision"]})
+            self._send_json(HTTPStatus.OK, {"ok": True})
             return
+
+        if path == "/layers":
+            self._send_json(200, STORE.list_layers())
+            return
+
         if path == "/inspect":
-            qs = parse_qs(parsed.query)
-            detail = qs.get("detail", ["full"])[0]
-            ids = qs.get("ids", [None])[0]
-            id_list = [x.strip() for x in ids.split(",") if x.strip()] if ids else None
-            snapshot = STORE.build_snapshot(detail=detail, ids=id_list)
-            self._send_json(HTTPStatus.OK, snapshot)
+            params = parse_qs(parsed.query)
+            detail = params.get("detail", ["full"])[0]
+            layer_id = params.get("layer", [None])[0]
+            raw_ids = params.get("ids", [None])[0]
+            ids = [i.strip() for i in raw_ids.split(",") if i.strip()] if raw_ids else None
+            self._send_json(200, STORE.build_snapshot(detail=detail, ids=ids, layer_id=layer_id))
             return
+
         if path == "/events":
             self._handle_sse()
             return
@@ -428,10 +476,20 @@ class USPRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
 
         path = parsed.path
-        if path == "/clear":
-            res = STORE.reset()
-            self._send_json(HTTPStatus.OK, res)
+        if parsed.path == "/clear":
+            length = int(self.headers.get("Content-Length", "0"))
+            layer_id = None
+            if length > 0:
+                try:
+                    data = json.loads(self.rfile.read(length).decode("utf-8"))
+                    if isinstance(data, dict):
+                        layer_id = data.get("layer_id")
+                except json.JSONDecodeError:
+                    pass
+            STORE.reset(layer_id=layer_id)
+            self._send_json(200, {"ok": True, "layer_id": layer_id or "all", "cleared": True})
             return
+
         if path == "/mutate":
             try:
                 length = int(self.headers.get("Content-Length", "0"))

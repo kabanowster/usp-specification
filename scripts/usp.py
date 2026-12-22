@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -126,90 +127,127 @@ def cmd_stop(_args: argparse.Namespace) -> int:
         return 1
 
 
-def cmd_mutate(args: argparse.Namespace) -> int:
-    if not args.no_autostart:
-        ensure_server_running()
-
-    if args.file and args.file != "-":
-        raw_input = Path(args.file).read_text(encoding="utf-8")
+def cmd_mutate(args: argparse.Namespace) -> None:
+    if args.file:
+        raw_text = Path(args.file).read_text(encoding="utf-8")
     else:
         if sys.stdin.isatty():
-            print(
-                json.dumps({"ok": False, "error": "Provide a JSON file path or pipe USP envelope via stdin."}),
-                file=sys.stderr,
-            )
-            return 1
-        raw_input = sys.stdin.read()
+            print(json.dumps({"ok": False, "error": "Provide a JSON file path or pipe JSON via stdin."}))
+            sys.exit(1)
+        raw_text = sys.stdin.read()
 
     try:
-        envelope = json.loads(raw_input)
+        envelope = json.loads(raw_text)
     except json.JSONDecodeError as exc:
-        print(json.dumps({"ok": False, "error": f"Invalid JSON input: {exc}"}), file=sys.stderr)
-        return 1
+        print(json.dumps({"ok": False, "error": f"Invalid JSON payload: {exc}"}))
+        sys.exit(1)
 
-    # Inject minimal USP v0.2 defaults if an agent omits wrapper boilerplate
+    if not isinstance(envelope, dict):
+        print(json.dumps({"ok": False, "error": "Payload must be a JSON object."}))
+        sys.exit(1)
+
     envelope.setdefault("usp", "0.2")
-    envelope.setdefault("target", {"layer_id": "default"})
+    if getattr(args, "layer", None):
+        envelope["target"] = {**(envelope.get("target") or {}), "layer_id": args.layer}
+    else:
+        envelope.setdefault("target", {"layer_id": "default"})
     envelope.setdefault("source", {"actor_id": "agent:cli", "actor_type": "agent"})
     envelope.setdefault("profiles", ["usp.profile.canvas-2d"])
 
-    res = http_json("POST", "/mutate", payload=envelope)
-    status = res.pop("_http_status", 200)
-    print(json.dumps(res, indent=2, ensure_ascii=False))
-    return 0 if res.get("ok") and status < 400 else 1
+    body = json.dumps(envelope).encode("utf-8")
+    req = urllib.request.Request(
+        f"{BASE_URL}/mutate",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            print(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="replace")
+        print(err_body or json.dumps({"ok": False, "error": f"HTTP {exc.code}"}))
+        sys.exit(1)
+    except urllib.error.URLError as exc:
+        print(json.dumps({"ok": False, "error": f"Server unreachable at {BASE_URL}: {exc}"}))
+        sys.exit(1)
 
 
-def cmd_inspect(args: argparse.Namespace) -> int:
-    if not args.no_autostart:
-        ensure_server_running()
-
-    params = {"detail": "full" if args.full else "summary"}
+def cmd_inspect(args: argparse.Namespace) -> None:
+    detail = "summary" if args.summary else "full"
+    params = {"detail": detail}
+    if getattr(args, "layer", None):
+        params["layer"] = args.layer
     if args.ids:
         params["ids"] = args.ids
 
-    query = urlencode(params)
-    res = http_json("GET", f"/inspect?{query}")
-    status = res.pop("_http_status", 200)
-    print(json.dumps(res, indent=2, ensure_ascii=False))
-    return 0 if status < 400 else 1
+    url = f"{BASE_URL}/inspect?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            print(resp.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        print(json.dumps({"ok": False, "error": f"Server unreachable at {BASE_URL}: {exc}"}))
+        sys.exit(1)
+
+def cmd_layers(_args: argparse.Namespace) -> None:
+    req = urllib.request.Request(f"{BASE_URL}/layers", method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            print(resp.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        print(json.dumps({"ok": False, "error": f"Server unreachable at {BASE_URL}: {exc}"}))
+        sys.exit(1)
 
 
-def cmd_clear(_args: argparse.Namespace) -> int:
-    if not is_healthy():
-        print(json.dumps({"ok": True, "revision": 0, "note": "Server not running"}))
-        return 0
-    res = http_json("POST", "/clear")
-    print(json.dumps(res, indent=2))
-    return 0 if res.get("ok") else 1
+
+def cmd_clear(args: argparse.Namespace) -> None:
+    payload = {}
+    if getattr(args, "layer", None):
+        payload["layer_id"] = args.layer
+    body = json.dumps(payload).encode("utf-8")
+
+    req = urllib.request.Request(
+        f"{BASE_URL}/clear",
+        data=body,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            print(resp.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        print(json.dumps({"ok": False, "error": f"Server unreachable at {BASE_URL}: {exc}"}))
+        sys.exit(1)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="usp.py",
-        description="Universal Spatial Protocol (USP v0.1) CLI",
-    )
+    parser = argparse.ArgumentParser(description="USP v0.2 Spatial Canvas CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_start = sub.add_parser("start", help="Ensure the USP host server is running")
+    p_start = sub.add_parser("start", help="Start the local USP host server if not already running")
     p_start.set_defaults(func=cmd_start)
 
-    p_stop = sub.add_parser("stop", help="Stop the background USP host server")
+    p_stop = sub.add_parser("stop", help="Stop the local USP host server")
     p_stop.set_defaults(func=cmd_stop)
 
-    p_mutate = sub.add_parser("mutate", help="Apply a USP mutation envelope from stdin or a JSON file")
-    p_mutate.add_argument("file", nargs="?", default="-", help="Path to JSON file (defaults to stdin)")
-    p_mutate.add_argument("--no-autostart", action="store_true", help="Do not auto-start server if down")
-    p_mutate.set_defaults(func=cmd_mutate)
+    p_layers = sub.add_parser("layers", help="List all active layers on the host server")
+    p_layers.set_defaults(func=cmd_layers)
 
-    p_inspect = sub.add_parser("inspect", help="Inspect current canvas state")
-    group = p_inspect.add_mutually_exclusive_group()
-    group.add_argument("--summary", action="store_true", help="Return metadata & layout without content bodies (default)")
-    group.add_argument("--full", action="store_true", help="Return full node payloads including content bodies")
-    p_inspect.add_argument("--ids", help="Comma-separated list of node IDs to filter")
-    p_inspect.add_argument("--no-autostart", action="store_true", help="Do not auto-start server if down")
+    p_inspect = sub.add_parser("inspect", help="Inspect layer state as a USP v0.2 envelope")
+    p_inspect.add_argument("--summary", action="store_true", help="Omit data.body payloads to save tokens")
+    p_inspect.add_argument("--full", action="store_true", help="Include full element payloads (default)")
+    p_inspect.add_argument("--layer", type=str, default=None, help="Target layer_id to inspect")
+    p_inspect.add_argument("--ids", type=str, default=None, help="Comma-separated element IDs to filter")
     p_inspect.set_defaults(func=cmd_inspect)
 
-    p_clear = sub.add_parser("clear", help="Reset canvas state to revision 0")
+    p_mutate = sub.add_parser("mutate", help="Apply a USP v0.2 mutation envelope from file or stdin")
+    p_mutate.add_argument("file", nargs="?", default=None, help="Optional path to JSON file (defaults to stdin)")
+    p_mutate.add_argument("--layer", type=str, default=None, help="Override target.layer_id")
+    p_mutate.set_defaults(func=cmd_mutate)
+
+    p_clear = sub.add_parser("clear", help="Reset a specific layer (or all layers if omitted)")
+    p_clear.add_argument("--layer", type=str, default=None, help="Target layer_id to clear")
     p_clear.set_defaults(func=cmd_clear)
 
     return parser
