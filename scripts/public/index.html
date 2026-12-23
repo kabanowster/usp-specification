@@ -521,6 +521,8 @@
         <select id="layer-select" class="hud-select" title="Switch active spatial layer">
             <option value="default">layer: default</option>
         </select>
+        <button id="btn-remove-layer" class="danger" type="button" disabled
+                title="Permanently remove the displayed layer (except default)">Remove layer</button>
     </div>
     <div class="hud-pill">
         <button id="pen-toggle" class="hud-btn" title="Freehand Marker (P)">✎ Mark</button>
@@ -528,7 +530,7 @@
         <span id="zoom-label" class="mono">100%</span>
         <button id="btn-fit" title="Fit all nodes in view">Fit</button>
         <button id="btn-reset-zoom" title="Reset zoom to 100%">1:1</button>
-        <button id="btn-clear" class="danger" title="Clear canvas state">Clear</button>
+        <button id="btn-clear" class="danger" title="Clear the displayed layer">Clear</button>
     </div>
 </div>
 
@@ -560,7 +562,6 @@
     };
 
     const strokesLayerEl = document.getElementById("strokes-layer");
-    const nodeElements = new Map();
     const viewportEl = document.getElementById("viewport");
     const worldEl = document.getElementById("world");
     const nodesLayerEl = document.getElementById("nodes-layer");
@@ -672,9 +673,15 @@
         applyCamera();
     });
     document.getElementById("btn-clear").addEventListener("click", async () => {
-        if (!window.confirm("Clear the canvas state?")) return;
+        const layerId = state.layerId;
+        if (!window.confirm(`Clear layer "${layerId}"?`)) return;
+        cancelPendingPatches(layerId);
         try {
-            const response = await fetch("/clear", {method: "POST"});
+            const response = await fetch("/clear", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({layer_id: layerId}),
+            });
             if (!response.ok) throw new Error(`Clear request failed (${response.status})`);
         } catch (error) {
             console.error("Failed to clear USP canvas:", error);
@@ -685,37 +692,50 @@
     // DRAGGABLE ELEMENTS
     const CLIENT_ACTOR_ID = `human:web-${Math.random().toString(36).slice(2, 7)}`;
     const pendingPatches = new Map();
-    let patchFlushTimer = null;
+    const locallyEdited = new WeakSet();
 
-    function queueHumanPatch(elId, patchObj) {
-        const prev = pendingPatches.get(elId) || {};
-        pendingPatches.set(elId, {
-            ...prev,
-            ...patchObj,
-            spatial: patchObj.spatial ? {...(prev.spatial || {}), ...patchObj.spatial} : prev.spatial,
-            semantics: patchObj.semantics ? {...(prev.semantics || {}), ...patchObj.semantics} : prev.semantics,
-        });
+    function cancelPendingPatches(layerId) {
+        const pending = pendingPatches.get(layerId);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        pendingPatches.delete(layerId);
+    }
 
-        if (patchFlushTimer) clearTimeout(patchFlushTimer);
-        patchFlushTimer = setTimeout(async () => {
-            const mutations = [...pendingPatches.entries()].map(([id, body]) => ({
-                op: "patch",
-                element: {id, ...body},
-            }));
-            pendingPatches.clear();
-            if (mutations.length === 0) return;
-
-            await fetch("/mutate", {
+    async function sendHumanMutations(layerId, mutations) {
+        try {
+            const response = await fetch("/mutate", {
                 method: "POST",
                 headers: {"Content-Type": "application/json"},
                 body: JSON.stringify({
                     usp: "0.2",
-                    target: {layer_id: state.layerId},
+                    target: {layer_id: layerId},
                     source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
                     mutations,
                 }),
-            }).catch(() => {});
+            });
+            if (!response.ok) throw new Error((await response.json()).error || `HTTP ${response.status}`);
+        } catch (error) {
+            console.error(`Failed to update USP layer "${layerId}":`, error);
+            window.alert(`Could not save changes to layer "${layerId}".`);
+        }
+    }
+
+    function queueHumanPatch(elId, patchObj) {
+        const layerId = state.layerId;
+        const element = state.elements.get(elId);
+        if (element) locallyEdited.add(element);
+        const batch = pendingPatches.get(layerId) || {patches: new Map()};
+        batch.patches.set(elId, deepMerge(batch.patches.get(elId), patchObj));
+        clearTimeout(batch.timer);
+        batch.timer = setTimeout(() => {
+            pendingPatches.delete(layerId);
+            if (batch.patches.size === 0) return;
+            sendHumanMutations(layerId, [...batch.patches].map(([id, body]) => ({
+                op: "patch",
+                element: {id, ...body},
+            })));
         }, 100);
+        pendingPatches.set(layerId, batch);
     }
 
     async function deleteElementHuman(elId) {
@@ -724,16 +744,8 @@
         renderAllEdges();
         updateHUD();
 
-        await fetch("/mutate", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({
-                usp: "0.2",
-                target: {layer_id: state.layerId},
-                source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
-                mutations: [{op: "remove", element: {id: elId}}],
-            }),
-        }).catch(() => {});
+        pendingPatches.get(state.layerId)?.patches.delete(elId);
+        await sendHumanMutations(state.layerId, [{op: "remove", element: {id: elId}}]);
     }
 
     async function clearHumanMarks() {
@@ -747,16 +759,7 @@
         renderAllStrokes();
         updateHUD();
 
-        await fetch("/mutate", {
-            method: "POST",
-            headers: {"Content-Type": "application/json"},
-            body: JSON.stringify({
-                usp: "0.2",
-                target: {layer_id: state.layerId},
-                source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
-                mutations: markIds.map((id) => ({op: "remove", element: {id}})),
-            }),
-        }).catch(() => {});
+        await sendHumanMutations(state.layerId, markIds.map((id) => ({op: "remove", element: {id}})));
     }
 
     document.getElementById("clear-marks-btn")?.addEventListener("click", clearHumanMarks);
@@ -789,6 +792,7 @@
         if (!penMode || e.button !== 0) return;
         e.stopImmediatePropagation();
 
+        const layerId = state.layerId;
         const strokeId = `el-mark-${Date.now().toString(36)}`;
         const points = [screenToWorld(e.clientX, e.clientY)];
         const strokeEl = {
@@ -804,6 +808,7 @@
         updateHUD();
 
         const onDrawMove = (mv) => {
+            if (state.elements.get(strokeId) !== strokeEl) return;
             const pt = screenToWorld(mv.clientX, mv.clientY);
             const last = points[points.length - 1];
             if (Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 4) {
@@ -816,6 +821,7 @@
             window.removeEventListener("mousemove", onDrawMove);
             window.removeEventListener("mouseup", onDrawUp);
 
+            if (state.elements.get(strokeId) !== strokeEl) return;
             if (points.length < 2) {
                 state.elements.delete(strokeId);
                 renderAllStrokes();
@@ -823,16 +829,8 @@
                 return;
             }
 
-            await fetch("/mutate", {
-                method: "POST",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({
-                    usp: "0.2",
-                    target: {layer_id: state.layerId},
-                    source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
-                    mutations: [{op: "upsert", element: strokeEl}],
-                }),
-            }).catch(() => {});
+            locallyEdited.add(strokeEl);
+            await sendHumanMutations(layerId, [{op: "upsert", element: strokeEl}]);
         };
 
         window.addEventListener("mousemove", onDrawMove);
@@ -980,38 +978,6 @@
         };
     }
 
-    const pendingStatePatches = new Map();
-    let stateFlushTimer = null;
-
-    function queueWidgetStatePatch(elId, statePatch) {
-        const existing = pendingStatePatches.get(elId) || {};
-        pendingStatePatches.set(elId, {...existing, ...statePatch});
-
-        if (stateFlushTimer) clearTimeout(stateFlushTimer);
-        stateFlushTimer = setTimeout(async () => {
-            const mutations = [...pendingStatePatches.entries()].map(([id, stateObj]) => ({
-                op: "patch",
-                element: {
-                    id,
-                    data: {state: stateObj},
-                },
-            }));
-            pendingStatePatches.clear();
-            if (mutations.length === 0) return;
-
-            await fetch("/mutate", {
-                method: "POST",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({
-                    usp: "0.2",
-                    target: {layer_id: state.layerId},
-                    source: {actor_id: CLIENT_ACTOR_ID, actor_type: "human"},
-                    mutations,
-                }),
-            }).catch(() => {});
-        }, 120);
-    }
-
     function buildWidgetSrcdoc(elId, rawHtml, initialState) {
         const safeStateJson = JSON.stringify(initialState || {}).replace(/</g, "\\u003c");
         const bridgeScript = `<script>
@@ -1066,7 +1032,7 @@
                 if (cached) {
                     cached.data = cached.data || {};
                     cached.data.state = {...(cached.data.state || {}), ...event.data.state};
-                    queueWidgetStatePatch(elId, event.data.state);
+                    queueHumanPatch(elId, {data: {state: event.data.state}});
                 }
                 break;
             }
@@ -1166,51 +1132,6 @@
         `;
         }
 
-        if (!domEl.dataset.dragBound) {
-            domEl.dataset.dragBound = "1";
-            domEl.addEventListener("mousedown", (e) => {
-                // Drag via header (or anywhere if raw variant)
-                const isHeader = e.target.closest(".node-header");
-                const isRaw = domEl.classList.contains("variant-raw");
-                if (!isHeader && !isRaw) return;
-                e.stopPropagation();
-
-                const id = elData.id;
-                const current = state.elements.get(id);
-                if (!current?.spatial) return;
-
-                const startMouseX = e.clientX;
-                const startMouseY = e.clientY;
-                const startElX = current.spatial.x ?? 80;
-                const startElY = current.spatial.y ?? 80;
-
-                const onMove = (moveEvt) => {
-                    const dx = (moveEvt.clientX - startMouseX) / state.camera.zoom;
-                    const dy = (moveEvt.clientY - startMouseY) / state.camera.zoom;
-                    const nextX = Math.round(startElX + dx);
-                    const nextY = Math.round(startElY + dy);
-
-                    current.spatial.x = nextX;
-                    current.spatial.y = nextY;
-                    current.spatial.pinned = true;
-
-                    domEl.style.left = `${nextX}px`;
-                    domEl.style.top = `${nextY}px`;
-
-                    renderAllEdges();
-                    queueHumanMove(id, nextX, nextY);
-                };
-
-                const onUp = () => {
-                    window.removeEventListener("mousemove", onMove);
-                    window.removeEventListener("mouseup", onUp);
-                };
-
-                window.addEventListener("mousemove", onMove);
-                window.addEventListener("mouseup", onUp);
-            });
-        }
-
         if (!domEl.querySelector(".node-resize-handle")) {
             const handle = document.createElement("div");
             handle.className = "node-resize-handle";
@@ -1240,7 +1161,7 @@
             });
 
             domEl.addEventListener("mousedown", (e) => {
-                if (e.target.closest(".node-delete-btn")) return;
+                if (e.button !== 0 || e.target.closest(".node-delete-btn")) return;
 
                 // 1. Corner Resize
                 if (e.target.closest(".node-resize-handle")) {
@@ -1256,6 +1177,7 @@
                     domEl.querySelectorAll("iframe").forEach((f) => (f.style.pointerEvents = "none"));
 
                     const onResizeMove = (mv) => {
+                        if (!domEl.isConnected) return;
                         const nextW = Math.max(140, Math.round(startW + (mv.clientX - startX) / state.camera.zoom));
                         const nextH = Math.max(80, Math.round(startH + (mv.clientY - startY) / state.camera.zoom));
                         current.spatial.w = nextW;
@@ -1293,6 +1215,7 @@
                 const startElY = current.spatial.y ?? 80;
 
                 const onMove = (moveEvt) => {
+                    if (!domEl.isConnected) return;
                     const dx = (moveEvt.clientX - startMouseX) / state.camera.zoom;
                     const dy = (moveEvt.clientY - startMouseY) / state.camera.zoom;
                     if (Math.hypot(dx, dy) > 3) domEl.dataset.wasDragged = "1";
@@ -1403,33 +1326,24 @@
         if (!envelope || !Array.isArray(envelope.mutations)) return;
 
         const incomingLayer = envelope.target?.layer_id;
+        const isSnapshot = envelope.source?.actor_id === "system:host";
 
-        // Ignore live mutations targeting a different layer, but refresh the dropdown counts
-        if (incomingLayer && incomingLayer !== state.layerId) {
-            refreshLayerList();
-            return;
-        }
-
-        if (incomingLayer) {
+        if (isSnapshot && incomingLayer !== state.layerId) {
             state.layerId = incomingLayer;
+            state.hasAutoFitted = false;
+        } else if (incomingLayer !== state.layerId) {
+            return;
         }
         if (typeof envelope.revision === "number") {
             state.revision = envelope.revision;
         }
 
-        // Skip re-applying our own echoed browser patches
-        if (envelope.source?.actor_id === CLIENT_ACTOR_ID) {
-            updateHUD();
-            refreshLayerList();
-            return;
-        }
-
-        // Full snapshot replacement
-        if (envelope.source?.actor_id === "system:host") {
+        if (isSnapshot) {
             state.elements.clear();
             nodesLayerEl.innerHTML = "";
         }
 
+        const ownEdit = envelope.source?.actor_id === CLIENT_ACTOR_ID;
         for (const mut of envelope.mutations) {
             const el = mut.element;
             if (!el || !el.id) continue;
@@ -1439,6 +1353,7 @@
                 const domEl = document.getElementById(`usp-el-${el.id}`);
                 if (domEl) domEl.remove();
             } else if (mut.op === "upsert" || mut.op === "patch") {
+                if (ownEdit && locallyEdited.has(state.elements.get(el.id))) continue;
                 state.elements.set(el.id, el);
                 if (el.type !== "canvas.edge" && el.type !== "canvas.stroke") {
                     renderElementDOM(el);
@@ -1449,64 +1364,6 @@
         renderAllStrokes();
         renderAllEdges();
         updateHUD();
-        refreshLayerList();
-
-        if (!state.hasAutoFitted && state.elements.size > 0) {
-            state.hasAutoFitted = true;
-            fitToScreen();
-        }
-    }
-    function applyEnvelope(envelope) {
-        if (!envelope || !Array.isArray(envelope.mutations)) return;
-
-        const incomingLayer = envelope.target?.layer_id;
-
-        // Ignore live mutations targeting a different layer, but refresh the dropdown counts
-        if (incomingLayer && incomingLayer !== state.layerId) {
-            refreshLayerList();
-            return;
-        }
-
-        if (incomingLayer) {
-            state.layerId = incomingLayer;
-        }
-        if (typeof envelope.revision === "number") {
-            state.revision = envelope.revision;
-        }
-
-        // Skip re-applying our own echoed browser patches
-        if (envelope.source?.actor_id === CLIENT_ACTOR_ID) {
-            updateHUD();
-            refreshLayerList();
-            return;
-        }
-
-        // Full snapshot replacement
-        if (envelope.source?.actor_id === "system:host") {
-            state.elements.clear();
-            nodesLayerEl.innerHTML = "";
-        }
-
-        for (const mut of envelope.mutations) {
-            const el = mut.element;
-            if (!el || !el.id) continue;
-
-            if (mut.op === "remove") {
-                state.elements.delete(el.id);
-                const domEl = document.getElementById(`usp-el-${el.id}`);
-                if (domEl) domEl.remove();
-            } else if (mut.op === "upsert" || mut.op === "patch") {
-                state.elements.set(el.id, el);
-                if (el.type !== "canvas.edge" && el.type !== "canvas.stroke") {
-                    renderElementDOM(el);
-                }
-            }
-        }
-
-        renderAllStrokes();
-        renderAllEdges();
-        updateHUD();
-        refreshLayerList();
 
         if (!state.hasAutoFitted && state.elements.size > 0) {
             state.hasAutoFitted = true;
@@ -1514,41 +1371,52 @@
         }
     }
     const layerSelectEl = document.getElementById("layer-select");
+    const removeLayerBtn = document.getElementById("btn-remove-layer");
+    let removingLayer = false;
+    let connectionStatus = "connecting";
 
-    async function refreshLayerList() {
+    function updateRemoveLayerButton() {
+        removeLayerBtn.disabled = removingLayer || connectionStatus !== "live" || state.layerId === "default";
+    }
+
+    removeLayerBtn.addEventListener("click", async () => {
+        const layerId = state.layerId;
+        if (!window.confirm(`Permanently remove layer "${layerId}" and all its elements?`)) return;
+        removingLayer = true;
+        updateRemoveLayerButton();
+        cancelPendingPatches(layerId);
         try {
-            const res = await fetch("/layers");
-            const data = await res.json();
-            if (!Array.isArray(data.layers) || !layerSelectEl) return;
+            const response = await fetch("/remove-layer", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({layer_id: layerId}),
+            });
+            if (!response.ok) throw new Error((await response.json()).error || `HTTP ${response.status}`);
+        } catch (error) {
+            console.error(`Failed to remove USP layer "${layerId}":`, error);
+            window.alert(`Could not remove layer "${layerId}": ${error.message}`);
+        } finally {
+            removingLayer = false;
+            updateRemoveLayerButton();
+        }
+    });
 
-            const current = state.layerId;
-            layerSelectEl.innerHTML = "";
-            for (const item of data.layers) {
-                const opt = document.createElement("option");
-                opt.value = item.layer_id;
-                opt.textContent = `layer: ${item.layer_id} (${item.element_count})`;
-                if (item.layer_id === current) opt.selected = true;
-                layerSelectEl.appendChild(opt);
-            }
-        } catch (_) {}
+    function renderLayerList({layers}) {
+        const layerIds = new Set(layers.map(({layer_id}) => layer_id));
+        for (const layerId of pendingPatches.keys()) {
+            if (!layerIds.has(layerId)) cancelPendingPatches(layerId);
+        }
+        layerSelectEl.replaceChildren(...layers.map(({layer_id, element_count}) => {
+            const option = document.createElement("option");
+            option.value = layer_id;
+            option.textContent = `layer: ${layer_id} (${element_count})`;
+            option.selected = layer_id === state.layerId;
+            return option;
+        }));
     }
 
-    async function switchLayer(nextLayerId) {
-        state.layerId = nextLayerId;
-        state.hasAutoFitted = false;
-        state.elements.clear();
-        nodesLayerEl.innerHTML = "";
-        renderAllStrokes();
-        renderAllEdges();
-
-        const res = await fetch(`/inspect?detail=full&layer=${encodeURIComponent(nextLayerId)}`);
-        const snap = await res.json();
-        applyEnvelope(snap);
-        refreshLayerList();
-    }
-
-    layerSelectEl?.addEventListener("change", (e) => {
-        switchLayer(e.target.value);
+    layerSelectEl.addEventListener("change", (e) => {
+        connectSSE(e.target.value);
     });
 
     function isPlainObject(value) {
@@ -1597,25 +1465,33 @@
         statusDotEl.title = `${label} to live canvas`;
         statusTextEl.textContent = label;
         statusTextEl.title = `${label} to live canvas`;
+        connectionStatus = status;
+        updateRemoveLayerButton();
     }
 
     // --- SSE Live Connection ---
-    function connectSSE() {
+    let activeStream;
+    function connectSSE(layerId) {
+        activeStream?.close();
         setConnectionStatus("connecting");
-        const es = new EventSource("/events");
-        es.onopen = () => {
-            setConnectionStatus("live");
-        };
+        const es = new EventSource(layerId === undefined ? "/events" : `/events?layer=${encodeURIComponent(layerId)}`);
+        activeStream = es;
         es.onmessage = (event) => {
+            if (es !== activeStream) return;
             try {
                 const envelope = JSON.parse(event.data);
                 applyEnvelope(envelope);
+                setConnectionStatus("live");
+                if (layerId !== undefined && state.layerId !== layerId) connectSSE();
             } catch (err) {
-                console.error("Failed to parse USP envelope:", err);
+                console.error("Failed to apply USP envelope:", err);
             }
         };
+        es.addEventListener("layers", (event) => {
+            if (es === activeStream) renderLayerList(JSON.parse(event.data));
+        });
         es.onerror = () => {
-            setConnectionStatus("reconnecting");
+            if (es === activeStream) setConnectionStatus("reconnecting");
         };
     }
 

@@ -147,10 +147,11 @@ def cmd_mutate(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     envelope.setdefault("usp", "0.2")
-    if getattr(args, "layer", None):
-        envelope["target"] = {**(envelope.get("target") or {}), "layer_id": args.layer}
-    else:
-        envelope.setdefault("target", {"layer_id": "default"})
+    if args.layer is not None:
+        target = envelope.get("target", {})
+        if not isinstance(target, dict):
+            raise ValueError("'target' must be an object.")
+        envelope["target"] = {**target, "layer_id": args.layer}
     envelope.setdefault("source", {"actor_id": "agent:cli", "actor_type": "agent"})
     envelope.setdefault("profiles", ["usp.profile.canvas-2d"])
 
@@ -203,7 +204,7 @@ def cmd_layers(_args: argparse.Namespace) -> None:
 
 def cmd_clear(args: argparse.Namespace) -> None:
     payload = {}
-    if getattr(args, "layer", None):
+    if args.layer is not None:
         payload["layer_id"] = args.layer
     body = json.dumps(payload).encode("utf-8")
 
@@ -219,6 +220,14 @@ def cmd_clear(args: argparse.Namespace) -> None:
     except urllib.error.URLError as exc:
         print(json.dumps({"ok": False, "error": f"Server unreachable at {BASE_URL}: {exc}"}))
         sys.exit(1)
+
+
+def cmd_remove_layer(args: argparse.Namespace) -> int:
+    result = http_json("POST", "/remove-layer", {"layer_id": args.layer})
+    result.pop("_http_status", None)
+    ok = result.get("ok") is True
+    print(json.dumps(result, indent=2), file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -243,12 +252,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mutate = sub.add_parser("mutate", help="Apply a USP v0.2 mutation envelope from file or stdin")
     p_mutate.add_argument("file", nargs="?", default=None, help="Optional path to JSON file (defaults to stdin)")
-    p_mutate.add_argument("--layer", type=str, default=None, help="Override target.layer_id")
+    p_mutate.add_argument("--layer", type=str, default=None,
+                          help="Override target.layer_id (defaults to the active layer if no target is supplied)")
     p_mutate.set_defaults(func=cmd_mutate)
 
     p_clear = sub.add_parser("clear", help="Reset a specific layer (or all layers if omitted)")
     p_clear.add_argument("--layer", type=str, default=None, help="Target layer_id to clear")
     p_clear.set_defaults(func=cmd_clear)
+
+    p_remove_layer = sub.add_parser("remove-layer", help="Permanently remove a named layer and all its elements")
+    p_remove_layer.add_argument("--layer", required=True, help="Layer ID to remove (the default layer is protected)")
+    p_remove_layer.set_defaults(func=cmd_remove_layer)
 
     return parser
 

@@ -35,7 +35,7 @@ class SceneStore:
     def __init__(self, state_file: Path):
         self.state_file = state_file
         self.lock = threading.RLock()
-        self.subscribers: list[queue.Queue] = []
+        self.subscribers: dict[queue.Queue, str | None] = {}
         self.state = self._load_initial()
 
     def _new_layer(self) -> dict:
@@ -58,17 +58,22 @@ class SceneStore:
         if self.state_file.exists():
             try:
                 data = json.loads(self.state_file.read_text(encoding="utf-8"))
-                if isinstance(data, dict) and data.get("usp") == "0.2" and "layers" in data:
-                    return data
+                if isinstance(data, dict) and data.get("usp") == "0.2":
+                    if "layers" in data:
+                        return data
+                    if "elements" in data:
+                        state = self._empty_state()
+                        lid = data.get("layer_id") or "default"
+                        state["active_layer_id"] = lid
+                        state["profiles"] = data.get("profiles", state["profiles"])
+                        state["layers"][lid] = {
+                            "revision": data.get("revision", 0),
+                            "elements": data["elements"],
+                        }
+                        return state
             except (json.JSONDecodeError, OSError):
                 pass
         return self._empty_state()
-
-    def _get_layer(self, layer_id: str | None = None) -> tuple[str, dict]:
-        lid = str(layer_id or self.state.get("active_layer_id") or "default")
-        if lid not in self.state["layers"]:
-            self.state["layers"][lid] = self._new_layer()
-        return lid, self.state["layers"][lid]
 
     def list_layers(self) -> dict:
         with self.lock:
@@ -95,27 +100,49 @@ class SceneStore:
         )
         os.replace(tmp_path, self.state_file)
 
-    def subscribe(self) -> queue.Queue:
+    def subscribe(self, layer_id: str | None = None) -> queue.Queue:
         q: queue.Queue = queue.Queue(maxsize=64)
         with self.lock:
-            self.subscribers.append(q)
+            if layer_id not in self.state["layers"]:
+                layer_id = None
+            q.put_nowait(self._sse_frame(self.build_snapshot(layer_id=layer_id)))
+            q.put_nowait(self._sse_frame(self.list_layers(), event="layers"))
+            self.subscribers[q] = layer_id
         return q
 
     def unsubscribe(self, q: queue.Queue) -> None:
         with self.lock:
-            if q in self.subscribers:
-                self.subscribers.remove(q)
+            self.subscribers.pop(q, None)
 
-    def _broadcast(self, envelope: dict) -> None:
-        payload = json.dumps(envelope, ensure_ascii=False)
-        dead: list[queue.Queue] = []
-        for q in self.subscribers:
+    @staticmethod
+    def _sse_frame(payload: dict, event: str | None = None) -> bytes:
+        prefix = f"event: {event}\n" if event else ""
+        return f"{prefix}data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+
+    def _broadcast(self, envelope: dict | None = None, *, active_changed: bool = False) -> None:
+        lid = envelope["target"]["layer_id"] if envelope is not None else None
+        layers = self.state["layers"]
+        active = self.state["active_layer_id"]
+        update = self._sse_frame(envelope) if envelope is not None else None
+        catalog = self._sse_frame(self.list_layers(), event="layers")
+        active_snapshot = None
+        dead = []
+        for q, pinned in self.subscribers.items():
             try:
-                q.put_nowait(payload)
+                lost_pin = pinned is not None and pinned not in layers
+                if lost_pin:
+                    self.subscribers[q] = None
+                if lost_pin or (pinned is None and active_changed):
+                    if active_snapshot is None:
+                        active_snapshot = self._sse_frame(self.build_snapshot())
+                    q.put_nowait(active_snapshot)
+                elif update is not None and (pinned or active) == lid:
+                    q.put_nowait(update)
+                q.put_nowait(catalog)
             except queue.Full:
                 dead.append(q)
         for q in dead:
-            self.subscribers.remove(q)
+            self.subscribers.pop(q)
 
     def build_snapshot(
             self,
@@ -124,7 +151,8 @@ class SceneStore:
             layer_id: str | None = None,
     ) -> dict:
         with self.lock:
-            lid, layer = self._get_layer(layer_id)
+            lid = layer_id or self.state["active_layer_id"]
+            layer = self.state["layers"].get(lid) or self._new_layer()
             mutations = []
             for el_id, el in layer["elements"].items():
                 if ids and el_id not in ids:
@@ -145,9 +173,12 @@ class SceneStore:
 
     def reset(self, layer_id: str | None = None) -> dict:
         with self.lock:
-            if layer_id:
-                lid, _ = self._get_layer(layer_id)
-                self.state["layers"][lid] = self._new_layer()
+            if layer_id is not None:
+                lid = layer_id
+                if lid not in self.state["layers"]:
+                    raise ValueError(f"Unknown layer '{lid}'.")
+                layer = self.state["layers"][lid]
+                self.state["layers"][lid] = {"revision": layer["revision"] + 1, "elements": {}}
             else:
                 self.state = self._empty_state()
                 lid = "default"
@@ -155,6 +186,26 @@ class SceneStore:
             snap = self.build_snapshot(layer_id=lid)
             self._broadcast(snap)
             return snap
+
+    def remove_layer(self, layer_id: str) -> dict:
+        with self.lock:
+            if layer_id == "default":
+                raise ValueError("The default layer cannot be removed; clear it instead.")
+            if layer_id not in self.state["layers"]:
+                raise KeyError(layer_id)
+
+            previous_state = self.state
+            active_changed = self.state["active_layer_id"] == layer_id
+            active = "default" if active_changed else self.state["active_layer_id"]
+            layers = {lid: layer for lid, layer in self.state["layers"].items() if lid != layer_id}
+            self.state = {**self.state, "active_layer_id": active, "layers": layers}
+            try:
+                self._persist()
+            except OSError:
+                self.state = previous_state
+                raise
+            self._broadcast(active_changed=active_changed)
+            return {"ok": True, "layer_id": layer_id, "removed": True, "active_layer_id": active}
 
 
     def apply_envelope(self, envelope: dict) -> dict:
@@ -178,13 +229,21 @@ class SceneStore:
         if not isinstance(mutations, list) or len(mutations) == 0:
             raise ValueError("Envelope must contain a non-empty 'mutations' list.")
 
-        target = envelope.get("target") or {}
+        target = envelope.get("target", {})
+        if not isinstance(target, dict):
+            raise ValueError("'target' must be an object.")
+        if "layer_id" in target and (not isinstance(target["layer_id"], str) or not target["layer_id"]):
+            raise ValueError("'target.layer_id' must be a non-empty string.")
         source = envelope.get("source") or {"actor_id": "agent:default", "actor_type": "agent"}
         source.setdefault("actor_id", "agent:default")
         source.setdefault("actor_type", "agent")
 
         with self.lock:
-            lid, layer = self._get_layer(target.get("layer_id"))
+            active = self.state["active_layer_id"]
+            lid = target.get("layer_id", active)
+            if lid not in self.state["layers"]:
+                self.state["layers"][lid] = self._new_layer()
+            layer = self.state["layers"][lid]
             if source.get("actor_type") == "agent":
                 self.state["active_layer_id"] = lid
 
@@ -238,7 +297,7 @@ class SceneStore:
                 else:
                     raise ValueError(f"Unsupported operation '{op}' at index {idx}.")
 
-            self._resolve_layout(layer, touched_ids)
+            self._resolve_layout(elements, touched_ids)
 
             for item in committed_mutations:
                 eid = item["element"]["id"]
@@ -257,7 +316,7 @@ class SceneStore:
                 "profiles": list(self.state.get("profiles", SUPPORTED_PROFILES)),
                 "mutations": committed_mutations,
             }
-            self._broadcast(outbound)
+            self._broadcast(outbound, active_changed=self.state["active_layer_id"] != active)
             return {"ok": True, "layer_id": lid, "revision": revision, "applied": len(committed_mutations)}
 
     def _normalize_element(self, raw: dict, existing: dict | None) -> dict:
@@ -312,17 +371,17 @@ class SceneStore:
         el["spatial"] = spatial
         return el
 
-    def _resolve_layout(self, touched_ids: list[str]) -> None:
+    def _resolve_layout(self, elements: dict, touched_ids: list[str]) -> None:
         """Resolves relative placement hints and prevents overlapping unpinned elements."""
         spatial_els = [
-            e for e in self.state["elements"].values()
+            e for e in elements.values()
             if e.get("type") not in ("canvas.edge", "canvas.stroke")
                and isinstance(e.get("spatial"), dict)
         ]
 
         # Pass 1: Resolve explicit place directives and missing coordinates
         for eid in touched_ids:
-            el = self.state["elements"].get(eid)
+            el = elements.get(eid)
             if not el or el.get("type") in ("canvas.edge", "canvas.stroke"):
                 continue
             sp = el.get("spatial")
@@ -330,8 +389,8 @@ class SceneStore:
                 continue
             place = sp.get("place")
 
-            if isinstance(place, dict) and place.get("relative_to") in self.state["elements"]:
-                anchor = self.state["elements"][place["relative_to"]]
+            if isinstance(place, dict) and place.get("relative_to") in elements:
+                anchor = elements[place["relative_to"]]
                 ag = anchor.get("spatial", {})
                 ax, ay = ag.get("x", 80), ag.get("y", 80)
                 aw, ah = ag.get("w", DEFAULT_CARD_SIZE["w"]), ag.get("h", DEFAULT_CARD_SIZE["h"])
@@ -364,7 +423,7 @@ class SceneStore:
 
         # Pass 2: Lightweight collision nudging for auto-placed peer cards (skip groups)
         for eid in touched_ids:
-            el = self.state["elements"].get(eid)
+            el = elements.get(eid)
             if not el or el.get("type") in ("canvas.edge", "canvas.stroke", "canvas.group"):
                 continue
             sp = el.get("spatial")
@@ -450,7 +509,7 @@ class USPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/events":
-            self._handle_sse()
+            self._handle_sse(parse_qs(parsed.query).get("layer", [None])[0])
             return
         if path in ("/", "/index.html"):
             index_file = PUBLIC_DIR / "index.html"
@@ -476,18 +535,39 @@ class USPRequestHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
 
         path = parsed.path
-        if parsed.path == "/clear":
-            length = int(self.headers.get("Content-Length", "0"))
-            layer_id = None
-            if length > 0:
-                try:
-                    data = json.loads(self.rfile.read(length).decode("utf-8"))
-                    if isinstance(data, dict):
-                        layer_id = data.get("layer_id")
-                except json.JSONDecodeError:
-                    pass
-            STORE.reset(layer_id=layer_id)
-            self._send_json(200, {"ok": True, "layer_id": layer_id or "all", "cleared": True})
+        if path == "/remove-layer":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                layer_id = data.get("layer_id") if isinstance(data, dict) else None
+                if not isinstance(layer_id, str) or not layer_id:
+                    raise ValueError("'layer_id' must be a non-empty string.")
+                result = STORE.remove_layer(layer_id)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown layer '{exc.args[0]}'."})
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            except OSError as exc:
+                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+            else:
+                self._send_json(HTTPStatus.OK, result)
+            return
+
+        if path == "/clear":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                if not isinstance(data, dict):
+                    raise ValueError("Clear payload must be an object.")
+                layer_id = data.get("layer_id")
+                if "layer_id" in data and (not isinstance(layer_id, str) or not layer_id):
+                    raise ValueError("'layer_id' must be a non-empty string.")
+                snap = STORE.reset(layer_id=layer_id)
+                self._send_json(200, {
+                    "ok": True, "layer_id": layer_id or "all", "cleared": True, "revision": snap["revision"],
+                })
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
             return
 
         if path == "/mutate":
@@ -506,7 +586,7 @@ class USPRequestHandler(BaseHTTPRequestHandler):
             return
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found"})
 
-    def _handle_sse(self) -> None:
+    def _handle_sse(self, layer_id: str | None) -> None:
         self.send_response(HTTPStatus.OK)
 
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -514,18 +594,17 @@ class USPRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "keep-alive")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
-        q = STORE.subscribe()
+        q = STORE.subscribe(layer_id)
         try:
-            # Immediately push full snapshot on connect
-            initial = json.dumps(STORE.build_snapshot(detail="full"), ensure_ascii=False)
-            self.wfile.write(f"data: {initial}\n\n".encode("utf-8"))
-            self.wfile.flush()
             while True:
                 try:
-                    msg = q.get(timeout=15)
-                    self.wfile.write(f"data: {msg}\n\n".encode("utf-8"))
+                    self.wfile.write(q.get(timeout=15))
                     self.wfile.flush()
                 except queue.Empty:
+                    with STORE.lock:
+                        if q not in STORE.subscribers:
+                            self.close_connection = True
+                            return
                     # Keep-alive heartbeat comment
                     self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
